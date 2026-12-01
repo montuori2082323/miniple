@@ -10,6 +10,8 @@ stage1_tokens="${STAGE1_TOKENS:-2100000000}"
 decay_tokens="${DECAY_TOKENS:-900000000}"
 mix_start_tokens="${MIX_START_TOKENS:-1500000000}"
 warmup_tokens="${WARMUP_TOKENS:-10000000}"
+# Cooldown LR shape exponent: 1.0 = linear baseline, 0.5 = 1-sqrt, 2.0 = 1-frac^2
+cooldown_power="${COOLDOWN_POWER:-1.0}"
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
 export TORCHINDUCTOR_COMPILE_THREADS="${TORCHINDUCTOR_COMPILE_THREADS:-4}"
 export PYTHONUNBUFFERED=1
@@ -64,6 +66,7 @@ printf '%s\n' training >"$out_dir/status"
   --mix-start-tokens "$mix_start_tokens" \
   --micro-batch 20 --grad-accum 4 --seq-len 2048 \
   --lr 6e-4 --muon-lr 8e-4 --warmup-tokens "$warmup_tokens" \
+  --cooldown-power "$cooldown_power" \
   --attn flash --loss-backend liger --dtype bf16 \
   --sampled-softmax pr360 --full-softmax-at-decay \
   --compile --compile-mode max-autotune-no-cudagraphs \

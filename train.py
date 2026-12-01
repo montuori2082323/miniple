@@ -172,6 +172,12 @@ def parse_args():
         default=10_000_000,
         help="Warm up linearly for this many predicted tokens before holding the peak LR stable",
     )
+    p.add_argument(
+        "--cooldown-power",
+        type=float,
+        default=1.0,
+        help="Cooldown LR shape: peak * (1 - frac**p). 1.0 = linear baseline, 0.5 = 1-sqrt, 2.0 = 1-frac^2",
+    )
     p.add_argument("--weight-decay", type=float, default=0.1)
     p.add_argument("--beta1", type=float, default=0.9)
     p.add_argument("--beta2", type=float, default=0.95)
@@ -274,8 +280,13 @@ def wsd_lr(
     stage1_steps: int,
     base_lr: float,
     warmup_steps: int,
+    cooldown_power: float = 1.0,
+    
 ) -> float:
-    """Warmup -> Stable -> linear Decay to zero."""
+    """Warmup -> Stable -> Decay to zero with shape (1 - frac**cooldown_power).
+
+    cooldown_power = 1.0 is the original linear decay; warmup and stable phases do not depend on it.
+    """
     warmup_steps = max(1, int(warmup_steps))
 
     if step < warmup_steps:
@@ -290,7 +301,28 @@ def wsd_lr(
     if decay_steps == 1:
         return 0.0
     frac = min(1.0, decay_index / (decay_steps - 1))
-    return base_lr * (1.0 - frac)
+    return base_lr * (1.0 - frac ** cooldown_power)
+
+
+def check_cooldown_power_resume(
+    checkpoint_power: float,
+    current_power: float,
+    checkpoint_step: int,
+    stage1_steps: int,
+) -> None:
+    """Allow a different cooldown shape only when resuming before the cooldown has started.
+
+    stage1_end.pt is saved after update stage1_steps - 1, so branching from it is allowed.
+    Resuming a mid-cooldown checkpoint with another shape would silently mix two schedules.
+    """
+    if math.isclose(checkpoint_power, current_power, rel_tol=0.0, abs_tol=1e-12):
+        return
+    if checkpoint_step + 1 > stage1_steps:
+        raise ValueError(
+            f"Cannot change --cooldown-power after the cooldown has started "
+            f"(checkpoint={checkpoint_power}, current={current_power}). "
+            "Branch from stage1_end.pt instead."
+        )
 
 
 def save_checkpoint(
@@ -612,6 +644,8 @@ def main():
     for name, count in required_tokens.items():
         if int(prepared_files.get(name, 0)) < count + 1:
             raise ValueError(f"{name} needs {count + 1:,} tokens including the final next-token label; re-prepare data")
+    if not args.cooldown_power > 0:  # also rejects NaN
+        raise ValueError(f"--cooldown-power must be positive, got {args.cooldown_power}")
     warmup_steps = max(1, math.ceil(args.warmup_tokens / tokens_per_step))
     warmup_scheduled_tokens = warmup_steps * tokens_per_step
     if warmup_steps >= stage1_steps:
@@ -638,6 +672,7 @@ def main():
         "warmup_steps": warmup_steps,
         "warmup_scheduled_tokens": warmup_scheduled_tokens,
         "lr": args.lr,
+        "cooldown_power": args.cooldown_power,
         "sampled_softmax": args.sampled_softmax,
         "full_softmax_at_decay": args.full_softmax_at_decay,
         "data_mix_patterns": {
@@ -660,6 +695,8 @@ def main():
         f"requested {decay_tokens:,})"
     )
     print(f"total:   {total_steps:,} steps ({total_scheduled_tokens:,} predicted tokens)")
+    print(f"cooldown shape: peak * (1 - frac**{args.cooldown_power:g})"
+          + (" (linear baseline)" if args.cooldown_power == 1.0 else ""))
     print(
         f"warmup:  {warmup_steps:,} steps ({warmup_scheduled_tokens:,} predicted tokens; "
         f"requested {args.warmup_tokens:,}) -> peak LR {args.lr:.2e}"
@@ -706,6 +743,12 @@ def main():
             if (ckpt_schedule.get("data_mix_patterns") != schedule["data_mix_patterns"]
                     and int(ckpt["step"]) + 1 > mix_start_steps):
                 raise ValueError("Cannot change the data-mixture schedule after the mix has started")
+            check_cooldown_power_resume(
+                float(ckpt_schedule.get("cooldown_power", 1.0)),  # older checkpoints were linear
+                args.cooldown_power,
+                int(ckpt["step"]),
+                stage1_steps,
+            )
             for key in (
                 "micro_batch",
                 "grad_accum",
@@ -798,6 +841,7 @@ def main():
             stage1_steps,
             1.0,
             warmup_steps,
+            cooldown_power=args.cooldown_power,
         )
         lr = args.lr * lr_factor
         for group in optimizer.param_groups:
