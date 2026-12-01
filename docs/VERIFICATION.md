@@ -8,7 +8,7 @@ This record describes packaging checks, not a new training result. The revised h
 - Three small tests: frozen validation/tokenizer rejection checks; full-vocabulary loss invariance across microbatch sizes with loader/model state restoration; artifact-verifier success/corruption/missing/unsafe-path checks.
 - All three files listed in `baselines/validation/manifest.json` match their byte counts and SHA256 hashes. Both full baseline checkpoints match their historical recorded byte counts and SHA256 hashes.
 - The retained evaluation-only metadata, frozen validation hash, and tokenizer hash are accepted by the loss evaluator. Training binaries have been removed; preparation remains a student step.
-- Both checkpoints load strictly into the student model implementation on CPU and contain 146,496,016 unique parameters. Each completes a finite 32-target CPU forward/loss probe. These tiny probes are compatibility checks, not benchmark scores; outputs are in `baselines/checkpoint_load_check.json`.
+- Both checkpoints load strictly into the student model implementation on CPU and contain 146,496,016 unique parameters. Each completes a finite 32-target CPU forward/loss probe. These tiny probes are compatibility checks, not benchmark scores; outputs are in `baselines/historical_3b_20261022/checkpoint_load_check_original.json`.
 - Model, attention sinks, Muon, sampled-softmax, tokenizer, and four-task evaluator source hashes match the historical 3B manifest. The original source archive's members match that manifest. Current generation code includes later sampling defaults/top-p support; current training/data code includes later preparation safeguards and the documented student defaults.
 - Baseline final losses, token budgets, schedules, benchmark figures, and checkpoint hashes were independently checked against the supplied raw records. The 3B plot was visually inspected.
 - Relative Markdown links resolve and all packaged JSON documents parse. No access password is stored in student-facing code or documentation.
@@ -51,3 +51,19 @@ No full 3B corpus reconstruction, GPU training, benchmark rerun, or Colab/CUDA i
 No full data reconstruction, new 3B/50B GPU training, full-checkpoint validation, four-task benchmark rerun, or fresh Linux/CUDA installation was performed while assembling this revision. Data-preparation arguments and launcher behavior were checked without downloads; complete source reconstruction was not rerun. The supplied benchmark scores and curves are the completed historical runs, with their raw evidence and environment metadata. SFT, Italian training/evaluation, and proposed architecture improvements are assignment tasks, not implemented solutions.
 
 Course staff should run the documented setup and a matched baseline on the allocated course environment before grading speed claims. No hidden test set or course schedule/GPU entitlement was created. These release decisions are listed in `INSTRUCTOR.md`.
+
+## Completed assignment baseline — 2026-11-23T08:23:48.387516+00:00
+
+The unchanged default source `ab78ea34b49edc000e8dc05128857ce6b036c721` completed a seed-1337 scratch run of 2,999,910,400 tokens (18,310 updates). The local integration independently checked the checkpoint hash, supervisor completion, source snapshot, data hashes/metadata, complete validation cadence, strict-model-load report, frozen loss report, complete four-task results and artifact hashes.
+
+The adopted final CE is 3.0082439556717873, with perplexity 20.251805613409555. The trainer/evaluator CE difference is 0 (required ≤0.001 for BF16 corroboration). Complete evidence is in `baselines/3b/`; old 3B evidence is archived, 50B and frozen evaluation files are unchanged. This supersedes the earlier statements that no default 3B run had been executed. It does not establish a universal speed baseline or multi-seed improvement.
+
+Preparation cost totals 14413.765 seconds, including 6299.190 seconds from 1 preserved prior failures before training started. It is excluded from training timing and reported separately in `baselines/3b/reference.json`.
+
+Post-training frozen loss and benchmarks ran on shared GPU 1 with a 25% PyTorch allocator memory limit, after the GPU 0 wait ended by authorized reallocation. Training itself ran on GPU 0; its original timing record is unchanged. Evaluator elapsed times and the later queue wait are excluded from training-speed measurements. The plan, approval, original status snapshots and GPU observations are preserved in the evaluation-continuation evidence. See `baselines/3b/evaluation_plan.json` and `evaluation_continuation_manifest.json`.
+
+## Prepared 3B download packaging — 23 November 2026
+
+- Streamed the seven canonical prepared files from the completed assignment run into a USTAR archive, split into exactly three parts: 2,010,000,000, 2,010,000,000 and 1,999,880,960 bytes. Every archived file matches `baselines/3b/data_manifest.json`, including the original metadata.
+- All 44 CPU unit tests passed on local Python 3.12, including 15 downloader fixtures covering corruption, incomplete downloads and retries, archive safety, disk space, existing-data preservation, and failed-install cleanup. Starter and frozen-reference checks passed.
+- Tested the real installer on all three full-size local parts, verified all seven installed SHA256s independently, repeated installation without network access, and passed the real `train.py --validate-data-only` preflight. This used no GPU and did not reconstruct or retrain the model.
