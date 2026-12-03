@@ -1,0 +1,132 @@
+{
+  "official_target": 3.0082439556717873,
+  "runs": {
+    "control_linear": {
+      "label": "A (linear, control)",
+      "cooldown_power": 1.0,
+      "final_ce": 3.010007157921791,
+      "step": 18310,
+      "checkpoint_sha256": "f977b991010d77730554adfafeb101fa8c3bcf687d9058339d15f4684c7d7448",
+      "benchmarks": {
+        "hellaswag": {
+          "score": 32.54331806413065,
+          "stderr": 0.4675789156977978
+        },
+        "piqa": {
+          "score": 63.49292709466812,
+          "stderr": 1.1233021830554997
+        },
+        "arc_easy": {
+          "score": 52.52525252525253,
+          "stderr": 1.024669004258388
+        },
+        "arc_challenge": {
+          "score": 25.426621160409557,
+          "stderr": 1.2724999945157844
+        }
+      }
+    },
+    "Aprime_linear": {
+      "label": "A' (linear, repeat)",
+      "cooldown_power": 1.0,
+      "final_ce": 3.0100149139761925,
+      "step": 18310,
+      "checkpoint_sha256": "c2fdeae45b0c0fd9c6a1f585d3332069543d44aff958f77ae233ceea1a6ea1cf",
+      "benchmarks": {
+        "hellaswag": {
+          "score": 32.603067118103965,
+          "stderr": 0.46780064036921554
+        },
+        "piqa": {
+          "score": 63.43852013057671,
+          "stderr": 1.123657167900628
+        },
+        "arc_easy": {
+          "score": 52.90404040404041,
+          "stderr": 1.0242463826395434
+        },
+        "arc_challenge": {
+          "score": 25.25597269624573,
+          "stderr": 1.2696728980207688
+        }
+      }
+    },
+    "B_sqrt": {
+      "label": "B (1 - sqrt t)",
+      "cooldown_power": 0.5,
+      "final_ce": 3.0082939118146896,
+      "step": 18310,
+      "checkpoint_sha256": "4a558f374bf33d86510514e3f753d27387090faf6b7cc7e8fb6f6d8cd98d8402",
+      "benchmarks": {
+        "hellaswag": {
+          "score": 32.603067118103965,
+          "stderr": 0.46780064036921554
+        },
+        "piqa": {
+          "score": 64.25462459194777,
+          "stderr": 1.1181692590867434
+        },
+        "arc_easy": {
+          "score": 52.946127946127945,
+          "stderr": 1.024195772840955
+        },
+        "arc_challenge": {
+          "score": 25.426621160409557,
+          "stderr": 1.2724999945157844
+        }
+      }
+    },
+    "Bprime_square": {
+      "label": "B' (1 - t^2)",
+      "cooldown_power": 2.0,
+      "final_ce": 3.0166753381490707,
+      "step": 18310,
+      "checkpoint_sha256": "78c3a1880f97801835bc29e5262c17b89abbe1b3ad73c0c6ad903977b58771ee",
+      "benchmarks": {
+        "hellaswag": {
+          "score": 32.79227245568612,
+          "stderr": 0.46849706969030414
+        },
+        "piqa": {
+          "score": 63.16648531011969,
+          "stderr": 1.1254089354334287
+        },
+        "arc_easy": {
+          "score": 52.735690235690235,
+          "stderr": 1.024441516439048
+        },
+        "arc_challenge": {
+          "score": 25.51194539249147,
+          "stderr": 1.2739038695202038
+        }
+      }
+    }
+  },
+  "course_baseline_benchmarks": {
+    "hellaswag": {
+      "score": 32.603067118103965,
+      "stderr": 0.46780064036921554
+    },
+    "piqa": {
+      "score": 64.8531011969532,
+      "stderr": 1.1139207691931123
+    },
+    "arc_easy": {
+      "score": 54.629629629629626,
+      "stderr": 1.0215708295494235
+    },
+    "arc_challenge": {
+      "score": 26.36518771331058,
+      "stderr": 1.2875929151296968
+    }
+  },
+  "decision": {
+    "noise_n": 7.756054401397705e-06,
+    "delta": 0.0017132461071014404,
+    "threshold": 0.001,
+    "order_holds": true,
+    "h1_supported": true,
+    "control_minus_official_target": 0.0017632022500038147,
+    "candidate_minus_official_target": 4.995614290237427e-05
+  }
+}
