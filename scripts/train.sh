@@ -12,6 +12,10 @@ mix_start_tokens="${MIX_START_TOKENS:-1500000000}"
 warmup_tokens="${WARMUP_TOKENS:-10000000}"
 # Cooldown LR shape exponent: 1.0 = linear baseline, 0.5 = 1-sqrt, 2.0 = 1-frac^2
 cooldown_power="${COOLDOWN_POWER:-1.0}"
+# Peak learning rates: AdamW group (embeddings, norms) and Muon group (hidden matrices).
+# Defaults are the course recipe; scale both together to keep their 4/3 ratio.
+lr="${LR:-6e-4}"
+muon_lr="${MUON_LR:-8e-4}"
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
 export TORCHINDUCTOR_COMPILE_THREADS="${TORCHINDUCTOR_COMPILE_THREADS:-4}"
 export PYTHONUNBUFFERED=1
@@ -65,7 +69,7 @@ printf '%s\n' training >"$out_dir/status"
   --stage1-tokens "$stage1_tokens" --decay-tokens "$decay_tokens" \
   --mix-start-tokens "$mix_start_tokens" \
   --micro-batch 20 --grad-accum 4 --seq-len 2048 \
-  --lr 6e-4 --muon-lr 8e-4 --warmup-tokens "$warmup_tokens" \
+  --lr "$lr" --muon-lr "$muon_lr" --warmup-tokens "$warmup_tokens" \
   --cooldown-power "$cooldown_power" \
   --attn flash --loss-backend liger --dtype bf16 \
   --sampled-softmax pr360 --full-softmax-at-decay \
