@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "status": "prepared_with_environment_limitations_no_training",
+  "track": "A",
+  "run_name": "track-a-bigram-ple",
+  "hypothesis": "Hybrid frozen CE lower than both stock and split controls at exactly 2999910400 ordinary next-token targets",
+  "code_revision_or_patch": "b7e4ba9502951c97445147326961be6db35051a5",
+  "command": null,
+  "seed": 1337,
+  "starting_condition": "random initialization planned",
+  "base_checkpoint_sha256": null,
+  "inherited_training_tokens": 0,
+  "parameters": {
+    "unique_total_during_training": 146496016,
+    "trainable": 146496016,
+    "active_per_token": null,
+    "auxiliary": 0,
+    "deployed": 146496016
+  },
+  "data": {
+    "manifest": "REPORT.md: entire training-file SHA256 inventory; raw collision report outside Git",
+    "tokenizer_sha256": "78025606dd6a505cd74f4b187866bf5540ee83239131aa2f1ddefdfd2e104272",
+    "validation_sha256": "cd9b0e5cbf20e45922905d249a1dfe397d66abe886aa622d2632eaeb604e81a8",
+    "sources_and_revisions": [],
+    "mixture_by_token_count": null,
+    "nonpadding_token_exposures": 0,
+    "replayed_tokens": 0,
+    "auxiliary_prediction_events": 0,
+    "sft_unmasked_response_tokens": null
+  },
+  "training": {
+    "effective_batch_tokens": 163840,
+    "context_length": 2048,
+    "optimizer_and_schedule": "unchanged MuonAdamW + WSD, as standard launcher",
+    "precision": null,
+    "eval_grid_tokens": 40960000,
+    "all_attempts_gpu_hours": 0
+  },
+  "evaluation": {
+    "final_ce": null,
+    "target_ce": 3.0081611946225166,
+    "target_reached": null,
+    "preceding_evaluation": null,
+    "qualifying_evaluation": null,
+    "actual_evaluation_token_positions": [],
+    "checkpoint_sha256": null,
+    "benchmark_outputs": [],
+    "task_specific_outputs": [],
+    "test_set_status": "not executed"
+  },
+  "timing": {
+    "definition": null,
+    "process_to_target_seconds": null,
+    "training_start_to_target_seconds": null,
+    "compile_cache_policy": null,
+    "segments_and_interruptions": [],
+    "preprocessing_seconds": null,
+    "peak_allocated_gib": null,
+    "peak_reserved_gib": null
+  },
+  "environment": {
+    "gpu_model_and_uuid": null,
+    "gpu_power_clock_policy": null,
+    "driver_cuda_pytorch": null,
+    "package_versions_file": null,
+    "cpu_ram_storage": null,
+    "compile_and_thread_settings": null
+  },
+  "correctness_checks": [
+    {
+      "check": "starter including mocked three-arm forwarding",
+      "status": "passed"
+    },
+    {
+      "check": "frozen artifacts --checkpoints none",
+      "status": "passed"
+    },
+    {
+      "check": "prepared corpus --validate-data-only",
+      "status": "passed"
+    },
+    {
+      "check": "full CPU model counts per arm / optimizer groups",
+      "status": "passed",
+      "parameters_per_arm": 146496016,
+      "muon": 87736320,
+      "adamw": 58759696
+    },
+    {
+      "check": "Bigram-specific suite",
+      "status": "passed_with_explicit_GPU_skips",
+      "cpu_passed": 13,
+      "cuda_skipped": 2
+    },
+    {
+      "check": "full installed suite",
+      "status": "windows_environment_error_resolved_by_linux_recheck",
+      "total": 49,
+      "passed": 46,
+      "skipped_cuda": 2,
+      "errors": 1,
+      "error": "unchanged Windows symlink creation test: WinError 1314",
+      "linux_recheck": {
+        "module": "test_verify_artifacts.py",
+        "tests": 3,
+        "passed": 3,
+        "symlink_escape_protection": "passed"
+      },
+      "note": "All CPU checks pass across Windows and Ubuntu WSL; full suite not run as one Linux command because WSL lacks PyTorch."
+    },
+    {
+      "check": "benchmark CLI import/help with HF offline flags",
+      "status": "passed; no benchmark executed"
+    },
+    {
+      "check": "real CUDA/FlashAttention/compile/graph",
+      "status": "authorized but deferred pending user confirmation that the clamp job has finished and current resource/disk status and limits",
+      "target_instance": "64575398",
+      "test_scope": "two existing CUDA correctness tests only; no training or benchmark"
+    }
+  ],
+  "limitations": [
+    "No training/pilot/GPU/provider calls; no measured quality or GPU resource estimate.",
+    "CUDA kernel/compile/graph and corpus-wide collisions remain unverified.",
+    "No matched stock control or full-run/retention budget has been approved.",
+    "CUDA kernel/compile/graph, full-corpus collision census and matched GPU resource estimates remain unverified."
+  ],
+  "readiness": {
+    "pilot": "conditional on the authorized CUDA correctness checks passing; execution is deferred pending user-confirmed clamp-job completion and current resource/disk limits",
+    "full_runs": false,
+    "cost_provider_approved": false,
+    "rental_decision": "CONDITIONAL"
+  },
+  "collision_prefix_summary": {
+    "rows": 4096,
+    "valid_pair_exposures": 8373348,
+    "fallback_exposures": 15260,
+    "distinct_valid_pairs": 1936175,
+    "valid_pair_joint_distinct_collisions": 1750,
+    "elapsed_seconds": 42.22269389999565
+  }
+}

@@ -17,6 +17,7 @@ from tqdm import tqdm
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from model import MiniPLE, MiniPLEConfig
 from tokenizer_utils import load_fixed_nanochat_tokenizer
+from validation_reference import sha256_file
 
 
 # Match the dataset snapshots used for this project's earlier scores.
@@ -42,6 +43,7 @@ class MiniPLEHarness(TemplateLM):
         self.model = MiniPLE(cfg)
         self.model.load_state_dict(state["model"], strict=True)
         self.step = int(state["step"]) + 1
+        self.training_tokens = self.step * int(state["schedule"]["tokens_per_step"])
         self.max_length = cfg.max_seq_len
         del state
         self.model.to(self.device).eval()
@@ -138,7 +140,15 @@ def main():
     )
     report = {
         "checkpoint": str(args.checkpoint),
+        "checkpoint_sha256": sha256_file(args.checkpoint),
         "step": model.step,
+        "training_tokens": model.training_tokens,
+        "model_config": vars(model.model.cfg),
+        "arm": model.model.cfg.ple_mode,
+        "batch_size": args.batch_size, "torch_version": torch.__version__,
+        "precision": "bf16 autocast" if model.device.type == "cuda" else "fp32",
+        "primary_metrics": {"hellaswag": "acc_norm", "piqa": "acc",
+                            "arc_easy": "acc", "arc_challenge": "acc_norm"},
         "zero_shot": True,
         "limit": args.limit,
         "dataset_revisions": {DATASETS[t][0]: DATASETS[t][1] for t in args.tasks},

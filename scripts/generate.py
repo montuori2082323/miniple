@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from inference import KVGenerator
 from model import MiniPLE, MiniPLEConfig
 from tokenizer_utils import load_fixed_nanochat_tokenizer
+from validation_reference import sha256_file
 
 
 def main():
@@ -69,6 +70,8 @@ def main():
             row = row[:row.index(bos)]
         continuations.append(tokenizer.decode(row, skip_special_tokens=False))
     print(json.dumps({"prompt": args.prompt, "continuations": continuations,
+                      "checkpoint_sha256": sha256_file(args.checkpoint),
+                      "model_config": vars(cfg), "arm": cfg.ple_mode, "seed": args.seed,
                       "temperature": args.temperature, "top_p": args.top_p, "top_k": args.top_k,
                       "seconds_including_prefill": seconds,
                       "computed_tokens": tokens.numel(),

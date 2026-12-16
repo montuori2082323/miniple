@@ -45,6 +45,14 @@ class MiniPLEConfig:
 
     # Gemma-4-inspired per-layer token memory.
     ple_dim: int = 64
+    ple_mode: str = "stock"  # stock, split (unigram layout control), bigram
+    ple_layer: int = 1
+    ple_unigram_dim: int = 32
+    ple_head_dim: int = 16
+    ple_bos_id: int = 32759
+    ple_hash: str = "murmur3_fmix32_high15_v1"
+    ple_hash_salt_a: int = 0x9e3779b9
+    ple_hash_salt_b: int = 0x85ebca6b
 
     dropout: float = 0.0
     rope_base: float = 10_000.0
@@ -82,6 +90,16 @@ class MiniPLEConfig:
             raise ValueError("architecture_version must be 2")
         if self.relu2_variant not in {"stock", "cap50"}:
             raise ValueError("relu2_variant must be 'stock' or 'cap50'")
+        if self.ple_mode not in {"stock", "split", "bigram"}:
+            raise ValueError("ple_mode must be stock, split or bigram")
+        if self.ple_mode != "stock":
+            if (self.vocab_size != 32768 or self.ple_dim != 64 or self.n_layers < 2
+                    or self.ple_layer != 1 or self.ple_unigram_dim != 32
+                    or self.ple_head_dim != 16 or self.ple_bos_id != 32759
+                    or self.ple_hash != "murmur3_fmix32_high15_v1"
+                    or self.ple_hash_salt_a != 0x9e3779b9
+                    or self.ple_hash_salt_b != 0x85ebca6b):
+                raise ValueError("Bigram experiment requires the frozen layer-2 32+16+16 layout/hash/tokenizer")
         for name in ("vocab_size", "max_seq_len", "n_layers", "d_model", "d_ff",
                      "n_heads", "n_kv_heads", "head_dim", "local_window",
                      "ple_dim", "ce_chunk_size"):
@@ -101,6 +119,20 @@ class MiniPLEConfig:
             raise ValueError("attn_backend must be one of: auto, flash, sdpa")
         if self.loss_backend not in {"auto", "torch", "liger", "chunked"}:
             raise ValueError("loss_backend must be one of: auto, torch, liger, chunked")
+
+
+def bigram_hash(keys: torch.Tensor, salt: int) -> torch.Tensor:
+    """fmix32(key XOR salt), high 15 bits; input/output int64.
+
+    Masked values are nonnegative, so >> is logical. Signed representatives
+    of the multipliers keep products strictly inside int64; masking implements
+    modulo 2**32 without relying on signed overflow on either CPU or CUDA.
+    Reference: smhasher 07bb4de10a63e8cc2e1724865454eba635742383, fmix32.
+    """
+    h = (keys.to(torch.int64) ^ salt) & 0xffffffff
+    h = ((h ^ (h >> 16)) * -2048144789) & 0xffffffff
+    h = ((h ^ (h >> 13)) * -1028477387) & 0xffffffff
+    return (h ^ (h >> 16)) >> 17
 
 
 class RotaryEmbedding(nn.Module):
@@ -298,7 +330,12 @@ class MiniPLE(nn.Module):
         self.token_embedding = nn.Embedding(cfg.vocab_size, cfg.d_model)
 
         # One packed lookup gives every token a distinct PLE vector per layer.
-        self.ple_embedding = nn.Embedding(cfg.vocab_size, cfg.n_layers * cfg.ple_dim)
+        split = cfg.ple_mode != "stock"
+        self.ple_embedding = nn.Embedding(
+            cfg.vocab_size, cfg.n_layers * cfg.ple_dim - (32 if split else 0))
+        if split:
+            self.ple_bigram_a = nn.Embedding(cfg.vocab_size, cfg.ple_head_dim)
+            self.ple_bigram_b = nn.Embedding(cfg.vocab_size, cfg.ple_head_dim)
         self.ple_context_norm = nn.RMSNorm(cfg.d_model, eps=cfg.rms_eps)
         self.ple_context_proj = nn.Linear(
             cfg.d_model, cfg.n_layers * cfg.ple_dim, bias=False
@@ -354,17 +391,38 @@ class MiniPLE(nn.Module):
                 return x.to(dtype=target_dtype)
         return x
 
-    def _build_ple(self, input_ids: torch.Tensor, token_emb: torch.Tensor) -> torch.Tensor:
+    def ple_indices(self, input_ids, previous_ids=None, cache_lengths=None):
+        if self.cfg.ple_mode != "bigram":
+            return input_ids, input_ids
+        first = torch.zeros_like(input_ids[:, :1]) if previous_ids is None else previous_ids[:, None]
+        previous = torch.cat((first, input_ids[:, :-1]), dim=1)
+        valid = input_ids != self.cfg.ple_bos_id
+        first_valid = (torch.zeros_like(input_ids[:, 0], dtype=torch.bool)
+                       if cache_lengths is None else cache_lengths > 0)
+        valid = valid & torch.cat((first_valid[:, None], torch.ones_like(valid[:, 1:])), dim=1)
+        key = previous * 32768 + input_ids
+        return tuple(torch.where(valid, bigram_hash(key, salt), input_ids)
+                     for salt in (self.cfg.ple_hash_salt_a, self.cfg.ple_hash_salt_b))
+
+    def _build_ple(self, input_ids: torch.Tensor, token_emb: torch.Tensor,
+                   previous_ids=None, cache_lengths=None) -> torch.Tensor:
         b, t = input_ids.shape
-        static = self.ple_embedding(input_ids).to(dtype=token_emb.dtype).view(
-            b, t, self.cfg.n_layers, self.cfg.ple_dim
-        )
+        static = self.ple_embedding(input_ids).to(dtype=token_emb.dtype)
+        if self.cfg.ple_mode != "stock":
+            a, b_idx = self.ple_indices(input_ids, previous_ids, cache_lengths)
+            boundary = self.cfg.ple_layer * self.cfg.ple_dim + self.cfg.ple_unigram_dim
+            static = torch.cat((static[..., :boundary],
+                                self.ple_bigram_a(a).to(token_emb.dtype),
+                                self.ple_bigram_b(b_idx).to(token_emb.dtype),
+                                static[..., boundary:]), dim=-1)
+        static = static.view(b, t, self.cfg.n_layers, self.cfg.ple_dim)
         contextual = self.ple_context_proj(self.ple_context_norm(token_emb)).view(
             b, t, self.cfg.n_layers, self.cfg.ple_dim
         )
         return (static + contextual) * (1.0 / math.sqrt(2.0))
 
-    def _decoder(self, input_ids: torch.Tensor, kv_cache=None, cache_lengths=None) -> torch.Tensor:
+    def _decoder(self, input_ids: torch.Tensor, kv_cache=None, cache_lengths=None,
+                 previous_ids=None) -> torch.Tensor:
         _, t = input_ids.shape
         if t > self.cfg.max_seq_len:
             raise ValueError(
@@ -374,7 +432,7 @@ class MiniPLE(nn.Module):
         token_emb = self._cast_embedding_activation(self.token_embedding(input_ids))
         x = token_emb * math.sqrt(self.cfg.d_model)
         # Split once so backward assembles layer gradients together.
-        layer_ples = self._build_ple(input_ids, token_emb).unbind(dim=2)
+        layer_ples = self._build_ple(input_ids, token_emb, previous_ids, cache_lengths).unbind(dim=2)
         mask = self.local_mask[:t, :t]
 
         for index, (block, layer_ple) in enumerate(zip(self.blocks, layer_ples)):
@@ -389,12 +447,20 @@ class MiniPLE(nn.Module):
             cache_lengths.add_(t)
         return hidden
 
-    def forward_cached(self, input_ids: torch.Tensor, kv_cache, cache_lengths) -> torch.Tensor:
+    def forward_cached(self, input_ids: torch.Tensor, kv_cache, cache_lengths,
+                       previous_ids=None) -> torch.Tensor:
         """Append tokens to the inference cache and project only the final position.
 
         Use inference.KVGenerator to allocate caches and enforce context bounds.
         """
-        hidden = self._decoder(input_ids, kv_cache, cache_lengths)
+        if self.cfg.ple_mode == "bigram" and previous_ids is None:
+            raise ValueError("Bigram cached decoding requires per-row previous_ids state")
+        if previous_ids is not None and (previous_ids.shape != input_ids.shape[:1]
+                or previous_ids.dtype != torch.long or previous_ids.device != input_ids.device):
+            raise ValueError("previous_ids must be int64 per row on the input device")
+        hidden = self._decoder(input_ids, kv_cache, cache_lengths, previous_ids)
+        if previous_ids is not None:
+            previous_ids.copy_(input_ids[:, -1])
         return F.linear(hidden[:, -1], self.token_embedding.weight)
 
     @staticmethod

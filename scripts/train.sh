@@ -19,6 +19,13 @@ muon_lr="${MUON_LR:-8e-4}"
 relu2_variant="${RELU2_VARIANT:-}"
 stop_args=()
 relu2_args=()
+experiment_args=()
+if [[ -n "${EXPERIMENT_ID:-}" ]]; then
+  experiment_args=(--experiment-id "$EXPERIMENT_ID" --ple-mode "${PLE_MODE:-stock}")
+elif [[ "${PLE_MODE:-stock}" != stock ]]; then
+  echo "PLE_MODE split/bigram requires EXPERIMENT_ID" >&2
+  exit 2
+fi
 end_status=complete
 if [[ -n "$relu2_variant" ]]; then
   if [[ "$relu2_variant" != stock && "$relu2_variant" != cap50 ]]; then
@@ -106,5 +113,5 @@ export EXPERIMENT_SOURCE_DIFF_SHA256="$source_diff_sha256"
   --sampled-softmax pr360 --full-softmax-at-decay \
   --compile --compile-mode max-autotune-no-cudagraphs \
   --log-interval 10 --eval-interval 250 --eval-sequences 128 --save-interval 1000 --seed 1337 \
-  "${relu2_args[@]}" "${stop_args[@]}" "$@" 2>&1 | tee -a "$out_dir/train.log"
+  "${relu2_args[@]}" "${experiment_args[@]}" "${stop_args[@]}" "$@" 2>&1 | tee -a "$out_dir/train.log"
 printf '%s\n' "$end_status" >"$out_dir/status"

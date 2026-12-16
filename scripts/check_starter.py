@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def parser_defaults(filename, arguments):
-    tree = ast.parse((ROOT / filename).read_text(), filename)
+    tree = ast.parse((ROOT / filename).read_text(encoding="utf-8"), filename)
     function = next(node for node in tree.body
                     if isinstance(node, ast.FunctionDef) and node.name == "parse_args")
     namespace = {"argparse": argparse, "Path": Path,
@@ -33,9 +33,9 @@ def parser_defaults(filename, arguments):
 def main():
     sources = [*ROOT.glob("*.py"), *(ROOT / "scripts").glob("*.py")]
     for source in sources:
-        ast.parse(source.read_text(), str(source))
+        ast.parse(source.read_text(encoding="utf-8"), str(source))
     for script in (ROOT / "scripts").glob("*.sh"):
-        subprocess.run(["bash", "-n", str(script)], check=True)
+        subprocess.run([shutil.which("bash") or "bash", "-n", str(script)], check=True)
     for name, args in [("train.py", ["--data-dir", "unused"]),
                        ("prepare_data.py", ["--out-dir", "unused"])]:
         defaults = parser_defaults(name, args)
@@ -58,11 +58,15 @@ def main():
         shutil.copy2(ROOT / "scripts/train.sh", root / "scripts/train.sh")
         bindir = root / ".venv/bin"
         bindir.mkdir(parents=True)
-        (bindir / "python").write_text(
+        mock_python = bindir / ("python_mock.py" if os.name == "nt" else "python")
+        mock_python.write_text(
             f"#!{sys.executable}\nimport json, os, sys\n"
             "with open(os.environ['CALL_LOG'], 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
             "if '--validate-data-only' in sys.argv: sys.exit(int(os.environ.get('MOCK_VALIDATE_EXIT', '0')))\n"
             "if 'train.py' in sys.argv: sys.exit(int(os.environ.get('MOCK_TRAIN_EXIT', '0')))\n")
+        if os.name == "nt":
+            (bindir / "python").write_text(
+                f'#!/bin/bash\nexec "{Path(sys.executable).as_posix()}" "{mock_python.as_posix()}" "$@"\n')
         (bindir / "nvidia-smi").write_text(
             '#!/bin/bash\nprintf "%s\\n" "$*" >>"$GPU_LOG"\n'
             'if [[ "$*" == *"--query-gpu=uuid"* ]]; then echo GPU-MOCK; fi\n')
@@ -72,13 +76,13 @@ def main():
         env = dict(os.environ)
         for key in ("PYTHON", "OUT_DIR", "DATA_DIR", "STAGE1_TOKENS", "DECAY_TOKENS",
                     "MIX_START_TOKENS", "WARMUP_TOKENS", "GPU_ID", "STOP_AFTER_UPDATES",
-                    "RELU2_VARIANT"):
+                    "RELU2_VARIANT", "PLE_MODE", "EXPERIMENT_ID"):
             env.pop(key, None)
         log = root / "calls.jsonl"
         gpu_log = root / "gpu_calls.log"
         env.update(PATH=str(bindir) + os.pathsep + env["PATH"], CALL_LOG=str(log),
                    GPU_LOG=str(gpu_log))
-        command = ["bash", str(root / "scripts/train.sh")]
+        command = [shutil.which("bash") or "bash", str(root / "scripts/train.sh")]
         missing = subprocess.run(command, env=env, capture_output=True, text=True)
         assert missing.returncode != 0 and "Missing frozen course reference" in missing.stderr
         assert not log.exists() and not gpu_log.exists()
@@ -104,6 +108,16 @@ def main():
         assert "--resume" not in train and "--compile" in train
         assert "--stop-after-updates" not in train
         assert "--full-softmax-at-decay" in train
+        for arm in ("stock", "split", "bigram"):
+            subprocess.run(command, env=dict(env, OUT_DIR=f"runs/arm_{arm}",
+                           PLE_MODE=arm, EXPERIMENT_ID="track-a-bigram-ple"),
+                           check=True, capture_output=True, text=True)
+            arm_call = json.loads(log.read_text().splitlines()[-1])
+            assert arm_call[arm_call.index("--ple-mode")+1] == arm
+            assert arm_call[arm_call.index("--experiment-id")+1] == "track-a-bigram-ple"
+        invalid_arm = subprocess.run(command, env=dict(env, PLE_MODE="bigram"),
+                                     capture_output=True, text=True)
+        assert invalid_arm.returncode == 2 and "requires EXPERIMENT_ID" in invalid_arm.stderr
         run = root / "runs/baseline_3b"
         assert (run / "status").read_text().strip() == "complete"
         candidate_env = dict(env, OUT_DIR="runs/cap50", RELU2_VARIANT="cap50")

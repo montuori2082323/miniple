@@ -37,6 +37,7 @@ class KVGenerator:
         self.compile_decode = compile_decode
         self.use_cuda_graph = cuda_graph
         self.lengths = torch.zeros(batch_size, device=weight.device, dtype=torch.int32)
+        self.previous_ids = torch.zeros(batch_size, device=weight.device, dtype=torch.long)
         shape = (batch_size, model.cfg.max_seq_len, model.cfg.n_kv_heads, model.cfg.head_dim)
         self.cache = [(torch.empty(shape, device=weight.device, dtype=weight.dtype),
                        torch.empty(shape, device=weight.device, dtype=weight.dtype))
@@ -69,7 +70,7 @@ class KVGenerator:
 
     @torch.inference_mode()
     def _decode_step(self):
-        logits = self.decode(self.token, self.cache, self.lengths)
+        logits = self.decode(self.token, self.cache, self.lengths, self.previous_ids)
         self.token.copy_(self._sample(logits))
 
     @torch.inference_mode()
@@ -86,7 +87,8 @@ class KVGenerator:
                 prompt = torch.zeros((self.batch_size, self.prefill_chunk_size),
                                      device=self.token.device, dtype=torch.long)
                 self.lengths.zero_()
-                self.decode(prompt, self.cache, self.lengths)
+                self.previous_ids.zero_()
+                self.decode(prompt, self.cache, self.lengths, self.previous_ids)
             for _ in range(3):
                 self.lengths.zero_()
                 self._decode_step()
@@ -99,6 +101,7 @@ class KVGenerator:
                 self._decode_step()
             torch.cuda.current_stream(self.token.device).wait_stream(stream)
         self.lengths.zero_()
+        self.previous_ids.zero_()
         self.prepared = True
 
     @torch.inference_mode()
@@ -116,6 +119,7 @@ class KVGenerator:
             raise ValueError("Prompt plus generated tokens must fit max_seq_len")
         self.prepare()
         self.lengths.zero_()
+        self.previous_ids.zero_()
         # Bound temporary activations separately from the persistent KV cache.
         for offset in range(0, input_ids.shape[1], self.prefill_chunk_size):
             chunk = input_ids[:, offset:offset + self.prefill_chunk_size].contiguous()
@@ -123,7 +127,7 @@ class KVGenerator:
             # stay eager to avoid a new compilation for every prompt length.
             forward = (self.decode if chunk.shape[1] == self.prefill_chunk_size
                        else self.model.forward_cached)
-            logits = forward(chunk, self.cache, self.lengths)
+            logits = forward(chunk, self.cache, self.lengths, self.previous_ids)
         self.token.copy_(self._sample(logits))
         output = torch.empty((self.batch_size, max_new_tokens),
                              device=self.token.device, dtype=torch.long)

@@ -82,6 +82,8 @@ def main():
         "tokenizer_sha256": TOKENIZER_SHA256, "batch_size": batch_size,
         "device": str(device), "dtype": str(dtype), "torch_version": torch.__version__,
         "attention_backend": cfg.attn_backend, "loss_backend": cfg.loss_backend,
+        "arm": cfg.ple_mode, "model_config": vars(cfg),
+        "loss_name": "frozen_full_vocabulary_next_token_ce",
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2) + "\n")

@@ -16,7 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 # Launcher variables that must not leak in from the caller's shell
 LAUNCHER_VARS = ("PYTHON", "OUT_DIR", "DATA_DIR", "STAGE1_TOKENS", "DECAY_TOKENS", "MIX_START_TOKENS",
-                 "WARMUP_TOKENS", "GPU_ID", "COOLDOWN_POWER", "LR", "MUON_LR")
+                 "WARMUP_TOKENS", "GPU_ID", "COOLDOWN_POWER", "LR", "MUON_LR", "RELU2_VARIANT",
+                 "PLE_MODE", "EXPERIMENT_ID", "STOP_AFTER_UPDATES")
 
 
 class LearningRateOverrideTests(unittest.TestCase):
@@ -83,6 +84,20 @@ class LearningRateOverrideTests(unittest.TestCase):
     def test_bracket_keeps_the_muon_to_adamw_ratio(self):
         for lr, muon_lr in [("4e-4", "5.33333e-4"), ("9e-4", "1.2e-3")]:
             self.assertAlmostEqual(float(muon_lr) / float(lr), 4 / 3, places=4)
+
+    def test_group_experiment_options_combine(self):
+        # All options from the merged experiment branches must reach train.py in a single run
+        args = self.train_args("combined_bigram", LR="1.2e-3", MUON_LR="1.6e-3", COOLDOWN_POWER="0.5",
+                               RELU2_VARIANT="cap50", PLE_MODE="bigram", EXPERIMENT_ID="combined")
+        expected = {"--lr": "1.2e-3", "--muon-lr": "1.6e-3", "--cooldown-power": "0.5",
+                    "--relu2-variant": "cap50", "--ple-mode": "bigram", "--experiment-id": "combined"}
+        for flag, value in expected.items():
+            self.assertEqual(args.count(flag), 1, flag)
+            self.assertEqual(self.value(args, flag), value)
+        # Without variables, the architecture options are not passed at all: train.py keeps the stock model
+        default = self.train_args("combined_default")
+        for flag in ("--relu2-variant", "--ple-mode", "--experiment-id"):
+            self.assertNotIn(flag, default)
 
 
 if __name__ == "__main__":

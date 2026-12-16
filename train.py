@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from datetime import datetime, timezone
 from dataclasses import asdict
 import hashlib
 import json
@@ -227,6 +228,9 @@ def parse_args():
     p.add_argument("--seed", type=int, default=1337)
     p.add_argument("--relu2-variant", choices=("stock", "cap50"), default=None,
                    help="FFN activation variant; omitted means stock for new runs and checkpoint config on resume")
+    p.add_argument("--ple-mode", choices=["stock", "split", "bigram"], default="stock")
+    p.add_argument("--experiment-id", default=None,
+                   help="Enable provenance, checkpoint hashes and phase diagnostics for an identified experiment")
     p.add_argument("--resume", type=Path, default=None)
     p.add_argument("--stop-after-updates", type=int,
                    help="Pause after this absolute completed update, before the scheduled final update")
@@ -234,6 +238,11 @@ def parse_args():
     if args.stop_after_updates is not None and args.stop_after_updates < 1:
         p.error("--stop-after-updates must be positive")
     return args
+
+
+def validate_ple_resume(cfg, requested_mode):
+    if cfg.ple_mode != requested_mode:
+        raise ValueError(f"Resume PLE mode mismatch: {cfg.ple_mode} vs {requested_mode}")
 
 
 def choose_device(spec: str) -> torch.device:
@@ -341,6 +350,7 @@ def save_checkpoint(
     schedule: dict[str, Any],
     scaler,
 ):
+    checkpoint_started = time.perf_counter()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "model": model.state_dict(),
@@ -363,6 +373,13 @@ def save_checkpoint(
     tmp = path.with_suffix(path.suffix + ".tmp")
     torch.save(payload, tmp)
     os.replace(tmp, path)
+    if getattr(args, "experiment_id", None):
+        checkpoint_info = {"checkpoint": str(path), "checkpoint_sha256": sha256_file(path)}
+        log_metrics(args.out_dir, "checkpoint", step=step+1,
+                    tokens=(step+1)*schedule["tokens_per_step"], **checkpoint_info,
+                    checkpoint_seconds=time.perf_counter()-checkpoint_started)
+        return checkpoint_info
+    return {}
 
 
 def compile_training_model(raw_model: MiniPLE, mode: str) -> MiniPLE:
@@ -498,20 +515,31 @@ def restore_loader_states(state, stage1, decay_l3, decay_l2, val, sampled_builde
         sampled_builder.load_state_dict(state["sampled_softmax"])
 
 
-def log_metrics(out_dir: Path, event: str, **values) -> None:
+def log_metrics(out_dir: Path, event: str, **values) -> float:
     """Append one durable, machine-readable record at existing logging points."""
-    record = {"time_unix": time.time(), "event": event, **values}
-    with (out_dir / "metrics.jsonl").open("a") as stream:
+    started = time.perf_counter()
+    record = {"time_unix": time.time(), "timestamp": datetime.now(timezone.utc).isoformat(),
+              "event": event, **values}
+    with (out_dir / "metrics.jsonl").open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(record, allow_nan=False) + "\n")
+    return time.perf_counter()-started
 
 
 def main():
+    process_started = time.perf_counter()
     args = parse_args()
     meta = load_metadata(args.data_dir)
     validate_prepared_data(args.data_dir, meta)
     if args.validate_data_only:
         print(f"Prepared data and frozen validation/tokenizer verified: {args.data_dir}")
         return
+    if args.ple_mode != "stock" and not args.experiment_id:
+        raise ValueError("Split/bigram runs require --experiment-id")
+    if args.experiment_id and args.ple_mode not in args.out_dir.name:
+        raise ValueError("Experiment output directory name must identify its stock/split/bigram arm")
+    if not args.resume and ((args.out_dir / "metrics.jsonl").exists()
+                            or any(args.out_dir.glob("*.pt"))):
+        raise ValueError("Output directory already contains training; use a fresh directory or --resume")
     for name in ("micro_batch", "grad_accum", "seq_len", "eval_sequences",
                  "log_interval", "ce_chunk_size"):
         if getattr(args, name) <= 0:
@@ -547,6 +575,9 @@ def main():
         if ckpt.get("optimizer", {}).get("muon_version") != 1:
             raise ValueError("Resume requires a MuonAdamW v1 checkpoint")
         cfg = MiniPLEConfig.from_checkpoint(ckpt["model_config"])
+        validate_ple_resume(cfg, args.ple_mode)
+        if ckpt.get("args", {}).get("experiment_id") != args.experiment_id:
+            raise ValueError("Resume experiment ID mismatch")
         if cfg.vocab_size != vocab_size or cfg.max_seq_len != args.seq_len:
             raise ValueError("Resume vocabulary/context mismatch; keep data and --seq-len unchanged")
         if args.relu2_variant is not None and args.relu2_variant != cfg.relu2_variant:
@@ -556,6 +587,7 @@ def main():
             )
     else:
         cfg = MiniPLEConfig(vocab_size=vocab_size, max_seq_len=args.seq_len,
+                            ple_mode=args.ple_mode,
                             relu2_variant=args.relu2_variant or "stock")
     args.relu2_variant = cfg.relu2_variant
 
@@ -569,6 +601,12 @@ def main():
     stage1_steps = stage1_tokens // tokens_per_step
     decay_steps = decay_tokens // tokens_per_step
     total_steps = stage1_steps + decay_steps
+    if args.experiment_id:
+        if (total_steps*tokens_per_step != 2999910400 or args.seq_len != 2048
+                or args.eval_sequences != 128 or args.eval_interval != 250
+                or args.micro_batch != 20 or args.grad_accum != 4 or args.seed != 1337
+                or meta.get("progressive_preparation")):
+            raise ValueError("Bigram comparison requires the fixed seed, token/validation/batch protocol and completed corpus")
     start_step = int(ckpt["step"]) + 1 if ckpt is not None else 0
     if args.stop_after_updates is not None and not start_step < args.stop_after_updates < total_steps:
         raise ValueError(
@@ -830,8 +868,13 @@ def main():
     # force a CUDA synchronization and materially reduce single-GPU throughput.
     recent_loss = torch.zeros((), device=device, dtype=torch.float32)
     recent_steps = 0
+    recent_candidate_counts = []
     window_tokens = 0
     window_start = time.perf_counter()
+    provenance = {}
+    if args.experiment_id:
+        from run_metadata import write_manifest
+        provenance = write_manifest(args, raw_model, optimizer, meta, schedule, device)
     log_metrics(args.out_dir, "start", step=start_step, total_steps=total_steps,
                 resume=str(args.resume) if args.resume else None,
                 args={k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
@@ -857,9 +900,11 @@ def main():
                     "compile_mode": args.compile_mode if args.compile else None,
                     "omp_threads": os.environ.get("OMP_NUM_THREADS"),
                     "inductor_compile_threads": os.environ.get("TORCHINDUCTOR_COMPILE_THREADS"),
-                })
+                },
+                setup_seconds=time.perf_counter()-process_started, **provenance)
 
     for step in range(start_step, total_steps):
+        update_started = time.perf_counter()
         pause = step + 1 == args.stop_after_updates
         log_step = pause or (step + 1) % args.log_interval == 0 or step == start_step
         lr_stage = "stable" if step < stage1_steps else "decay"
@@ -933,12 +978,14 @@ def main():
             raw_model.parameters(), args.grad_clip, foreach=(device.type == "cuda"),
             error_if_nonfinite=True,
         )
+        scale_before = scaler.get_scale()
         scaler.step(optimizer)
         scaler.update()
         optimizer.zero_grad(set_to_none=True)
 
         recent_loss.add_(loss_accum)
         recent_steps += 1
+        recent_candidate_counts.extend(actual_candidate_counts)
         window_tokens += tokens_per_step
 
         if log_step:
@@ -949,16 +996,17 @@ def main():
             avg_loss = float((recent_loss / max(1, recent_steps)).item())
             mem = ""
             memory = {}
+            peak_allocated = peak_reserved = None
             if device.type == "cuda":
-                allocated = torch.cuda.max_memory_allocated()
-                reserved = torch.cuda.max_memory_reserved()
-                memory = {"window_peak_memory_allocated_bytes": allocated,
-                          "window_peak_memory_reserved_bytes": reserved}
-                mem = f" | peak {allocated/2**30:.2f}/{reserved/2**30:.2f} GiB alloc/reserved"
+                peak_allocated = torch.cuda.max_memory_allocated()
+                peak_reserved = torch.cuda.max_memory_reserved()
+                memory = {"window_peak_memory_allocated_bytes": peak_allocated,
+                          "window_peak_memory_reserved_bytes": peak_reserved}
+                mem = f" | peak {peak_allocated/2**30:.2f}/{peak_reserved/2**30:.2f} GiB alloc/reserved"
                 torch.cuda.reset_peak_memory_stats()
             processed = (step + 1) * tokens_per_step
-            p_min = min(actual_candidate_counts)
-            p_max = max(actual_candidate_counts)
+            p_min = min(recent_candidate_counts)
+            p_max = max(recent_candidate_counts)
             softmax_status = (
                 "full" if p_min >= vocab_size else
                 f"P={p_min:,}" if p_min == p_max else f"P={p_min:,}-{p_max:,}"
@@ -969,26 +1017,49 @@ def main():
                 f"lr {lr:.2e} | grad {float(grad_norm):.2f} | "
                 f"softmax {softmax_status} | {tok_s:,.0f} tok/s{mem}"
             )
-            log_metrics(args.out_dir, "train", step=step + 1, tokens=processed,
+            logging_seconds = log_metrics(args.out_dir, "train", step=step + 1, tokens=processed,
                         stage=stage, loss=avg_loss, averaged_steps=recent_steps,
+                        loss_name=("full_vocabulary_training_ce" if p_min >= vocab_size else
+                                   "mixed_candidate_training_ce" if p_min != p_max else "sampled_softmax_ce"),
+                        segment_tokens=(step+1-start_step)*tokens_per_step,
+                        update_seconds=time.perf_counter()-update_started,
+                        first_update_includes_lazy_compile=(step == start_step and args.compile),
+                        scaler_scale=scaler.get_scale(), scaler_overflow=scaler.get_scale() < scale_before,
+                        learning_rates={g["kind"]: g["lr"] for g in optimizer.param_groups},
+                        peak_allocated_bytes=peak_allocated, peak_reserved_bytes=peak_reserved,
                         lr=lr, grad_norm=float(grad_norm), tokens_per_second=tok_s,
                         window_seconds=elapsed, **memory,
                         candidate_min=p_min, candidate_max=p_max,
                         **{"muon_lr": optimizer.param_groups[0]["lr"],
                            **optimizer.diagnostics()})
+            if args.experiment_id:
+                log_metrics(args.out_dir, "logging_cost", step=step+1,
+                            measured_train_record_seconds=logging_seconds,
+                            periodic_collision_diagnostics="disabled; use offline train-only census")
             recent_loss.zero_()
             recent_steps = 0
+            recent_candidate_counts.clear()
             window_tokens = 0
             window_start = time.perf_counter()
 
         if (args.eval_interval > 0 and (step + 1) % args.eval_interval == 0) or step + 1 == total_steps:
             # Avoid compiling a second train/eval graph and a partial-batch graph.
+            evaluation_started = time.perf_counter()
             val_loss = evaluate(raw_model, val_loader, args.eval_sequences, device, dtype)
+            eval_checkpoint = {}
+            if args.experiment_id:
+                eval_checkpoint = save_checkpoint(args.out_dir / f"validation_{step+1:06d}.pt", raw_model, optimizer, step,
+                                all_loader_states(stage1_loader, decay_l3_loader, decay_l2_loader, val_loader, sampled_builder),
+                                args, schedule, scaler)
             print(f"  validation L2 loss: {val_loss:.4f} | ppl {math.exp(min(val_loss, 20)):.2f}")
             log_metrics(args.out_dir, "validation", step=step + 1,
                         tokens=(step + 1) * tokens_per_step, loss=val_loss,
                         perplexity=math.exp(min(val_loss, 20)),
-                        sequences=args.eval_sequences, full_vocabulary=True)
+                        sequences=args.eval_sequences, full_vocabulary=True,
+                        loss_name="frozen_full_vocabulary_next_token_ce", **eval_checkpoint)
+            if args.experiment_id:
+                log_metrics(args.out_dir, "evaluation_cost", step=step+1,
+                            evaluation_and_retention_seconds=time.perf_counter()-evaluation_started)
 
         if step + 1 == mix_start_steps and mix_start_steps < stage1_steps:
             branch_path = args.out_dir / "mix_start.pt"
@@ -1034,4 +1105,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException as error:
+        # Preserve normal failure/interrupt exit and traceback, with a durable anomaly when possible.
+        import sys
+        if "--experiment-id" in sys.argv and "--out-dir" in sys.argv:
+            out = Path(sys.argv[sys.argv.index("--out-dir")+1])
+            if out.is_dir():
+                log_metrics(out, "failure", exception=type(error).__name__, message=str(error))
+        raise
