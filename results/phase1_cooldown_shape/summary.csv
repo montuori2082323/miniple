@@ -1,0 +1,6 @@
+run,cooldown_power,final_ce,hellaswag,piqa,arc_easy,arc_challenge
+control_linear,1.0,3.010007,32.54,63.49,52.53,25.43
+Aprime_linear,1.0,3.010015,32.60,63.44,52.90,25.26
+B_sqrt,0.5,3.008294,32.60,64.25,52.95,25.43
+Bprime_square,2.0,3.016675,32.79,63.17,52.74,25.51
+course_baseline,1.0,3.008244,32.60,64.85,54.63,26.37
