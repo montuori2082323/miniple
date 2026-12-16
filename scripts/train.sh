@@ -16,8 +16,17 @@ cooldown_power="${COOLDOWN_POWER:-1.0}"
 # Defaults are the course recipe; scale both together to keep their 4/3 ratio.
 lr="${LR:-6e-4}"
 muon_lr="${MUON_LR:-8e-4}"
+relu2_variant="${RELU2_VARIANT:-}"
 stop_args=()
+relu2_args=()
 end_status=complete
+if [[ -n "$relu2_variant" ]]; then
+  if [[ "$relu2_variant" != stock && "$relu2_variant" != cap50 ]]; then
+    echo "RELU2_VARIANT must be stock or cap50" >&2
+    exit 2
+  fi
+  relu2_args=(--relu2-variant "$relu2_variant")
+fi
 if [[ -n "${STOP_AFTER_UPDATES:-}" ]]; then
   if [[ ! "$STOP_AFTER_UPDATES" =~ ^0*[1-9][0-9]*$ ]]; then
     echo "STOP_AFTER_UPDATES must be a positive integer" >&2
@@ -75,6 +84,18 @@ while [[ -n "$(nvidia-smi -i "$gpu_id" --query-compute-apps=pid --format=csv,noh
   sleep 60
 done
 printf '%s\n' training >"$out_dir/status"
+source_revision="${EXPERIMENT_SOURCE_REVISION:-}"
+source_diff_sha256="${EXPERIMENT_SOURCE_DIFF_SHA256:-}"
+if git rev-parse --verify HEAD >/dev/null 2>&1; then
+  source_revision="$(git rev-parse HEAD)"
+  source_diff_sha256="$(git diff --binary HEAD -- model.py train.py scripts/train.sh scripts/probe_ffn.py | sha256sum | cut -d' ' -f1)"
+fi
+source_revision="${source_revision:-unknown}"
+source_diff_sha256="${source_diff_sha256:-unknown}"
+gpu_info="$(nvidia-smi -i "$gpu_id" --query-gpu=name,uuid,driver_version --format=csv,noheader)"
+printf '%s GPU %s\n' "$(date -Is)" "$gpu_info" >>"$out_dir/job.log"
+export EXPERIMENT_SOURCE_REVISION="$source_revision"
+export EXPERIMENT_SOURCE_DIFF_SHA256="$source_diff_sha256"
 "$python_bin" -u train.py --data-dir "$data_dir" --out-dir "$out_dir" \
   --stage1-tokens "$stage1_tokens" --decay-tokens "$decay_tokens" \
   --mix-start-tokens "$mix_start_tokens" \
@@ -85,5 +106,5 @@ printf '%s\n' training >"$out_dir/status"
   --sampled-softmax pr360 --full-softmax-at-decay \
   --compile --compile-mode max-autotune-no-cudagraphs \
   --log-interval 10 --eval-interval 250 --eval-sequences 128 --save-interval 1000 --seed 1337 \
-  "${stop_args[@]}" "$@" 2>&1 | tee -a "$out_dir/train.log"
+  "${relu2_args[@]}" "${stop_args[@]}" "$@" 2>&1 | tee -a "$out_dir/train.log"
 printf '%s\n' "$end_status" >"$out_dir/status"

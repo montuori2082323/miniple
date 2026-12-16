@@ -64,6 +64,7 @@ class MiniPLEConfig:
     ce_chunk_size: int = 2048
 
     gradient_checkpointing: bool = False
+    relu2_variant: str = "stock"
 
     @classmethod
     def from_checkpoint(cls, config: dict) -> "MiniPLEConfig":
@@ -79,6 +80,8 @@ class MiniPLEConfig:
     def validate(self) -> None:
         if self.architecture_version != 2:
             raise ValueError("architecture_version must be 2")
+        if self.relu2_variant not in {"stock", "cap50"}:
+            raise ValueError("relu2_variant must be 'stock' or 'cap50'")
         for name in ("vocab_size", "max_seq_len", "n_layers", "d_model", "d_ff",
                      "n_heads", "n_kv_heads", "head_dim", "local_window",
                      "ple_dim", "ce_chunk_size"):
@@ -225,6 +228,7 @@ class GQAAttention(nn.Module):
 class ReLU2MLP(nn.Module):
     def __init__(self, cfg: MiniPLEConfig):
         super().__init__()
+        self.cfg = cfg
         self.norm = nn.RMSNorm(cfg.d_model, eps=cfg.rms_eps)
         self.fc1 = nn.Linear(cfg.d_model, cfg.d_ff, bias=False)
         self.fc2 = nn.Linear(cfg.d_ff, cfg.d_model, bias=False)
@@ -232,6 +236,8 @@ class ReLU2MLP(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         h = self.fc1(self.norm(x))
         h = F.relu(h).square()
+        if self.cfg.relu2_variant == "cap50":
+            h = h.clamp_max(50)
         return self.fc2(h)
 
 

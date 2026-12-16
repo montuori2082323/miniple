@@ -71,7 +71,8 @@ def main():
             file.chmod(0o755)
         env = dict(os.environ)
         for key in ("PYTHON", "OUT_DIR", "DATA_DIR", "STAGE1_TOKENS", "DECAY_TOKENS",
-                    "MIX_START_TOKENS", "WARMUP_TOKENS", "GPU_ID", "STOP_AFTER_UPDATES"):
+                    "MIX_START_TOKENS", "WARMUP_TOKENS", "GPU_ID", "STOP_AFTER_UPDATES",
+                    "RELU2_VARIANT"):
             env.pop(key, None)
         log = root / "calls.jsonl"
         gpu_log = root / "gpu_calls.log"
@@ -99,11 +100,20 @@ def main():
                     "--seed": "1337"}
         for flag, value in expected.items():
             assert train[train.index(flag) + 1] == value, (flag, train)
+        assert "--relu2-variant" not in train
         assert "--resume" not in train and "--compile" in train
         assert "--stop-after-updates" not in train
         assert "--full-softmax-at-decay" in train
         run = root / "runs/baseline_3b"
         assert (run / "status").read_text().strip() == "complete"
+        candidate_env = dict(env, OUT_DIR="runs/cap50", RELU2_VARIANT="cap50")
+        subprocess.run(command, env=candidate_env, check=True, capture_output=True, text=True)
+        candidate = json.loads(log.read_text().splitlines()[-1])
+        assert candidate[candidate.index("--relu2-variant") + 1] == "cap50"
+        invalid_variant = subprocess.run(
+            command, env=dict(env, OUT_DIR="runs/invalid_variant", RELU2_VARIANT="15"),
+            capture_output=True, text=True)
+        assert invalid_variant.returncode == 2 and "RELU2_VARIANT" in invalid_variant.stderr
         (run / "metrics.jsonl").touch()
         refused = subprocess.run(command, env=env, capture_output=True, text=True)
         assert refused.returncode != 0 and "already contains" in refused.stderr

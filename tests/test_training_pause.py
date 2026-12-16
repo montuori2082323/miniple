@@ -82,32 +82,56 @@ class TrainingPauseTests(unittest.TestCase):
                 patch.object(validation_reference, "TOKENIZER_SHA256", hashlib.sha256(tokenizer).hexdigest()),
                 patch.object(validation_reference, "VALIDATION_SHA256", train.sha256_file(root / "val_l2.bin")),
             ):
-                run(full)
-                run(split, "--stop-after-updates", "2", "--log-interval", "10")
-                self.assertEqual([(e["event"], e["step"]) for e in events(split)],
-                                 [("start", 0), ("train", 1), ("train", 2), ("validation", 2), ("paused", 2)])
-                self.assertFalse((split / final_name).exists())
-                self.assertFalse(latest.with_suffix(".pt.tmp").exists())
-                saved = read(latest)
-                self.assertEqual(saved["step"], 1)
-                self.assertEqual(saved["schedule"]["total_steps"], 6)
-                self.assertGreater(saved["loader_states"]["sampled_softmax"]["sweep_offset"], 0)
-                self.assertEqual(events(split)[-1]["tokens"], 32)
-                with self.assertRaisesRegex(ValueError, "stop-after-updates"):
-                    run(split, "--resume", str(latest), "--stop-after-updates", "2")
-                self.assertEqual(events(split)[-1]["event"], "paused")
-                run(split, "--resume", str(latest))
+                for variant in ("stock", "cap50"):
+                    variant_args = () if variant == "stock" else ("--relu2-variant", variant)
+                    full = root / f"continuous_{variant}"
+                    split = root / f"split_{variant}"
+                    latest = split / "latest.pt"
+                    run(full, *variant_args)
+                    run(split, *variant_args, "--stop-after-updates", "2", "--log-interval", "10")
+                    start = events(split)[0]
+                    self.assertEqual(start["run_id"], split.name)
+                    self.assertEqual(start["model_config"]["relu2_variant"], variant)
+                    self.assertEqual(start["tokenizer_sha256"], hashlib.sha256(tokenizer).hexdigest())
+                    self.assertEqual(start["validation_sha256"], train.VALIDATION_SHA256)
+                    self.assertEqual(start["data_files"], files)
+                    self.assertTrue({"python", "pytorch", "cuda_runtime", "device", "dtype",
+                                     "attention_backend", "loss_backend", "compiled"}
+                                    <= start["environment"].keys())
+                    self.assertEqual([(e["event"], e["step"]) for e in events(split)],
+                                     [("start", 0), ("train", 1), ("train", 2),
+                                      ("validation", 2), ("paused", 2)])
+                    self.assertFalse((split / final_name).exists())
+                    self.assertFalse(latest.with_suffix(".pt.tmp").exists())
+                    saved = read(latest)
+                    self.assertEqual(saved["step"], 1)
+                    self.assertEqual(saved["model_config"]["relu2_variant"], variant)
+                    self.assertEqual(saved["schedule"]["total_steps"], 6)
+                    self.assertGreater(saved["loader_states"]["sampled_softmax"]["sweep_offset"], 0)
+                    self.assertEqual(events(split)[-1]["tokens"], 32)
+                    with self.assertRaisesRegex(ValueError, "stop-after-updates"):
+                        run(split, "--resume", str(latest), "--stop-after-updates", "2")
+                    if variant == "stock":
+                        saved["model_config"].pop("relu2_variant")
+                        saved["args"].pop("relu2_variant")
+                        torch.save(saved, latest)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "variant mismatch"):
+                            run(split, "--resume", str(latest), "--relu2-variant", "stock")
+                    run(split, "--resume", str(latest))
 
-            self.assertEqual([(e["step"], e["lr"], e["stage"], e["candidate_max"], e["loss"])
-                              for e in events(split) if e["event"] == "train"],
-                             [(e["step"], e["lr"], e["stage"], e["candidate_max"], e["loss"])
-                              for e in events(full) if e["event"] == "train"])
-            self.assertEqual(events(split)[-1]["event"], "complete")
-            self.assertEqual(events(split)[-1]["step"], 6)
-            self.assertEqual([(e["step"], e["loss"]) for e in events(split) if e["event"] == "validation"],
-                             [(e["step"], e["loss"]) for e in events(full) if e["event"] == "validation"])
-            expected, actual = read(full / final_name), read(split / final_name)
-            self.assertEqual(actual["schedule"], expected["schedule"])
-            self.assertEqual(actual["loader_states"], expected["loader_states"])
-            for name, weight in expected["model"].items():
-                torch.testing.assert_close(actual["model"][name], weight, rtol=0, atol=0)
+                    self.assertEqual([(e["step"], e["lr"], e["stage"], e["candidate_max"], e["loss"])
+                                      for e in events(split) if e["event"] == "train"],
+                                     [(e["step"], e["lr"], e["stage"], e["candidate_max"], e["loss"])
+                                      for e in events(full) if e["event"] == "train"])
+                    self.assertEqual(events(split)[-1]["event"], "complete")
+                    self.assertEqual(events(split)[-1]["step"], 6)
+                    self.assertEqual([(e["step"], e["loss"]) for e in events(split)
+                                      if e["event"] == "validation"],
+                                     [(e["step"], e["loss"]) for e in events(full)
+                                      if e["event"] == "validation"])
+                    expected, actual = read(full / final_name), read(split / final_name)
+                    self.assertEqual(actual["schedule"], expected["schedule"])
+                    self.assertEqual(actual["loader_states"], expected["loader_states"])
+                    for name, weight in expected["model"].items():
+                        torch.testing.assert_close(actual["model"][name], weight, rtol=0, atol=0)

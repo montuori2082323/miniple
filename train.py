@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
 import random
 import time
 from typing import Any
@@ -21,7 +22,7 @@ from muon import MuonAdamW
 from sampled_softmax import CandidateBuilder, pr360_candidate_count, schedule_transitions
 from data_progress import read_progress, wait_for_tokens
 from validation_reference import (
-    VALIDATION_TOKENS, verify_tokenizer_reference, verify_validation_reference,
+    VALIDATION_SHA256, VALIDATION_TOKENS, verify_tokenizer_reference, verify_validation_reference,
 )
 
 
@@ -224,6 +225,8 @@ def parse_args():
     p.add_argument("--dtype", choices=["auto", "bf16", "fp16", "fp32"], default="auto")
 
     p.add_argument("--seed", type=int, default=1337)
+    p.add_argument("--relu2-variant", choices=("stock", "cap50"), default=None,
+                   help="FFN activation variant; omitted means stock for new runs and checkpoint config on resume")
     p.add_argument("--resume", type=Path, default=None)
     p.add_argument("--stop-after-updates", type=int,
                    help="Pause after this absolute completed update, before the scheduled final update")
@@ -546,8 +549,15 @@ def main():
         cfg = MiniPLEConfig.from_checkpoint(ckpt["model_config"])
         if cfg.vocab_size != vocab_size or cfg.max_seq_len != args.seq_len:
             raise ValueError("Resume vocabulary/context mismatch; keep data and --seq-len unchanged")
+        if args.relu2_variant is not None and args.relu2_variant != cfg.relu2_variant:
+            raise ValueError(
+                f"Resume ReLU² variant mismatch: checkpoint={cfg.relu2_variant}, "
+                f"requested={args.relu2_variant}"
+            )
     else:
-        cfg = MiniPLEConfig(vocab_size=vocab_size, max_seq_len=args.seq_len)
+        cfg = MiniPLEConfig(vocab_size=vocab_size, max_seq_len=args.seq_len,
+                            relu2_variant=args.relu2_variant or "stock")
+    args.relu2_variant = cfg.relu2_variant
 
     tokens_per_step = args.micro_batch * args.seq_len * args.grad_accum
     if stage1_tokens < tokens_per_step or decay_tokens < tokens_per_step:
@@ -825,7 +835,29 @@ def main():
     log_metrics(args.out_dir, "start", step=start_step, total_steps=total_steps,
                 resume=str(args.resume) if args.resume else None,
                 args={k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
-                model_config=asdict(cfg), schedule=schedule)
+                model_config=asdict(cfg), schedule=schedule, run_id=args.out_dir.name,
+                parameters=raw_model.num_parameters(),
+                source_revision=os.environ.get("EXPERIMENT_SOURCE_REVISION"),
+                source_diff_sha256=os.environ.get("EXPERIMENT_SOURCE_DIFF_SHA256"),
+                data_provenance=meta.get("datasets"),
+                data_files=prepared_files,
+                tokenizer_sha256=meta.get("tokenizer", {}).get("sha256"),
+                validation_sha256=VALIDATION_SHA256,
+                environment={
+                    "python": platform.python_version(),
+                    "pytorch": torch.__version__,
+                    "cuda_runtime": torch.version.cuda,
+                    "device": str(device),
+                    "gpu": torch.cuda.get_device_name(device) if device.type == "cuda" else None,
+                    "visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
+                    "dtype": str(dtype),
+                    "attention_backend": cfg.attn_backend,
+                    "loss_backend": cfg.loss_backend,
+                    "compiled": args.compile,
+                    "compile_mode": args.compile_mode if args.compile else None,
+                    "omp_threads": os.environ.get("OMP_NUM_THREADS"),
+                    "inductor_compile_threads": os.environ.get("TORCHINDUCTOR_COMPILE_THREADS"),
+                })
 
     for step in range(start_step, total_steps):
         pause = step + 1 == args.stop_after_updates
@@ -916,8 +948,13 @@ def main():
             tok_s = window_tokens / max(elapsed, 1e-9)
             avg_loss = float((recent_loss / max(1, recent_steps)).item())
             mem = ""
+            memory = {}
             if device.type == "cuda":
-                mem = f" | peak {torch.cuda.max_memory_allocated()/2**30:.2f} GiB"
+                allocated = torch.cuda.max_memory_allocated()
+                reserved = torch.cuda.max_memory_reserved()
+                memory = {"window_peak_memory_allocated_bytes": allocated,
+                          "window_peak_memory_reserved_bytes": reserved}
+                mem = f" | peak {allocated/2**30:.2f}/{reserved/2**30:.2f} GiB alloc/reserved"
                 torch.cuda.reset_peak_memory_stats()
             processed = (step + 1) * tokens_per_step
             p_min = min(actual_candidate_counts)
@@ -935,6 +972,7 @@ def main():
             log_metrics(args.out_dir, "train", step=step + 1, tokens=processed,
                         stage=stage, loss=avg_loss, averaged_steps=recent_steps,
                         lr=lr, grad_norm=float(grad_norm), tokens_per_second=tok_s,
+                        window_seconds=elapsed, **memory,
                         candidate_min=p_min, candidate_max=p_max,
                         **{"muon_lr": optimizer.param_groups[0]["lr"],
                            **optimizer.diagnostics()})

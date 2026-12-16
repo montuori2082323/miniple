@@ -44,6 +44,7 @@ class ProbeFFNTests(unittest.TestCase):
         ids = torch.tensor([[0, 1, 2, 3]])
         with torch.no_grad():
             mlp.fc2.weight.fill_(0.25)
+        self.model.cfg.relu2_variant = "cap50"
         self.model.eval()
         with patch.object(mlp.fc1, "forward", return_value=pre), torch.inference_mode():
             expected = self.model(ids)["logits"]
@@ -60,21 +61,26 @@ class ProbeFFNTests(unittest.TestCase):
             torch.testing.assert_close(observed_logits[0], expected, rtol=0, atol=0)
             self.assertEqual(layer["positive_counts"], [1, 1, 3])
             self.assertEqual(layer["positions"], 4)
+            self.assertAlmostEqual(layer["fraction_positive_preactivation"], 5 / 12)
             self.assertEqual(layer["fraction_above_15"], 3 / 12)
             self.assertEqual(layer["fraction_above_50"], 2 / 12)
             self.assertAlmostEqual(
                 layer["clip_50_relative_l2"], math.sqrt(2 * 14**2 / (1 + 9**2 + 16**2 + 2 * 64**2)))
+            self.assertGreater(layer["fc2_clip_50_delta_rms"], 0)
+            self.assertGreater(layer["fc2_clip_50_relative_l2"], 0)
             with patch.object(mlp.fc1, "forward", return_value=torch.full_like(pre, float("nan"))):
                 with self.assertRaisesRegex(ValueError, "Non-finite preactivation"):
                     probe_ffn(self.model, [ids], ids.device, torch.float32)
             self.assertFalse(mlp.fc1._forward_hooks)
             self.assertFalse(mlp.fc2._forward_pre_hooks)
+            self.assertFalse(mlp.fc2._forward_hooks)
 
     def test_cli_reads_checkpoint_and_reports_distinct_panels(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             tokens, checkpoint, out = (root / name for name in ("tokens.bin", "state.pt", "report.json"))
             np.arange(8, dtype="<u2").tofile(tokens)
+            self.model.cfg.relu2_variant = "cap50"
             torch.save({"model_config": asdict(self.model.cfg), "model": self.model.state_dict(), "step": 1},
                        checkpoint)
             command = ["scripts/probe_ffn.py", "--tokens", str(tokens),
@@ -84,8 +90,14 @@ class ProbeFFNTests(unittest.TestCase):
             report = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(report["completed_updates"], 2)
             self.assertEqual((report["dtype"], report["attention_backend"]), ("torch.float32", "sdpa"))
+            self.assertEqual(report["relu2_variant"], "cap50")
+            self.assertEqual(len(report["diagnostic_id"]), 64)
             self.assertEqual([panel["rows"] for panel in report["panels"]], [[0], [1]])
             self.assertNotEqual(report["panels"][0]["token_sha256"], report["panels"][1]["token_sha256"])
+            self.assertTrue(all("fraction_positive_preactivation" in layer
+                                for panel in report["panels"] for layer in panel["layers"]))
+            self.assertTrue(all("raw_activations" not in layer
+                                for panel in report["panels"] for layer in panel["layers"]))
             stderr = io.StringIO()
             with patch.object(sys, "argv", command), redirect_stderr(stderr), self.assertRaises(SystemExit):
                 main()
