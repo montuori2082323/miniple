@@ -225,7 +225,12 @@ def parse_args():
 
     p.add_argument("--seed", type=int, default=1337)
     p.add_argument("--resume", type=Path, default=None)
-    return p.parse_args()
+    p.add_argument("--stop-after-updates", type=int,
+                   help="Pause after this absolute completed update, before the scheduled final update")
+    args = p.parse_args()
+    if args.stop_after_updates is not None and args.stop_after_updates < 1:
+        p.error("--stop-after-updates must be positive")
+    return args
 
 
 def choose_device(spec: str) -> torch.device:
@@ -543,6 +548,24 @@ def main():
             raise ValueError("Resume vocabulary/context mismatch; keep data and --seq-len unchanged")
     else:
         cfg = MiniPLEConfig(vocab_size=vocab_size, max_seq_len=args.seq_len)
+
+    tokens_per_step = args.micro_batch * args.seq_len * args.grad_accum
+    if stage1_tokens < tokens_per_step or decay_tokens < tokens_per_step:
+        raise ValueError(
+            "Each stage token budget must be at least one optimizer update "
+            f"({tokens_per_step:,} tokens with the current batch geometry)."
+        )
+    # Floor each stage independently so no source file is ever over-consumed.
+    stage1_steps = stage1_tokens // tokens_per_step
+    decay_steps = decay_tokens // tokens_per_step
+    total_steps = stage1_steps + decay_steps
+    start_step = int(ckpt["step"]) + 1 if ckpt is not None else 0
+    if args.stop_after_updates is not None and not start_step < args.stop_after_updates < total_steps:
+        raise ValueError(
+            f"--stop-after-updates must be greater than the current update ({start_step:,}) "
+            f"and less than the final update ({total_steps:,})"
+        )
+
     cfg.attn_backend = args.attn
     cfg.loss_backend = args.loss_backend
     cfg.gradient_checkpointing = args.grad_checkpointing
@@ -589,17 +612,6 @@ def main():
     decay_l2_loader = l2_decay_source
     sampled_builder = CandidateBuilder(vocab_size) if args.sampled_softmax == "pr360" else None
 
-    tokens_per_step = args.micro_batch * args.seq_len * args.grad_accum
-    if stage1_tokens < tokens_per_step or decay_tokens < tokens_per_step:
-        raise ValueError(
-            "Each stage token budget must be at least one optimizer update "
-            f"({tokens_per_step:,} tokens with the current batch geometry)."
-        )
-    # Floor each stage independently so no source file is ever over-consumed.
-    # The short remainder (< one optimizer update) is intentionally unused.
-    stage1_steps = stage1_tokens // tokens_per_step
-    decay_steps = decay_tokens // tokens_per_step
-    total_steps = stage1_steps + decay_steps
     mix_start_steps = args.mix_start_tokens // tokens_per_step
     if not 0 < mix_start_steps <= stage1_steps:
         raise ValueError("--mix-start-tokens must fall at or before the learning-rate cooldown")
@@ -713,7 +725,6 @@ def main():
     else:
         print("sampled softmax: off (full vocabulary for every training step)")
 
-    start_step = 0
     if ckpt is not None:
         raw_model.load_state_dict(ckpt["model"])
         optimizer.load_state_dict(ckpt["optimizer"])
@@ -774,7 +785,6 @@ def main():
                     f"Resume peak-LR mismatch: checkpoint={ckpt_lr}, current={schedule['lr']}. "
                     "Keep --lr unchanged when resuming/branching."
                 )
-        start_step = int(ckpt["step"]) + 1
         restore_loader_states(
             ckpt.get("loader_states", {}),
             stage1_loader,
@@ -818,6 +828,8 @@ def main():
                 model_config=asdict(cfg), schedule=schedule)
 
     for step in range(start_step, total_steps):
+        pause = step + 1 == args.stop_after_updates
+        log_step = pause or (step + 1) % args.log_interval == 0 or step == start_step
         lr_stage = "stable" if step < stage1_steps else "decay"
         if step < mix_start_steps:
             data_stage = "L2"
@@ -843,7 +855,7 @@ def main():
         lr = args.lr * lr_factor
         for group in optimizer.param_groups:
             group["lr"] = group.get("initial_lr", args.lr) * lr_factor
-        optimizer.record_diagnostics = (step + 1) % args.log_interval == 0 or step == start_step
+        optimizer.record_diagnostics = log_step
 
         loss_accum = torch.zeros((), device=device, dtype=torch.float32)
         requested_p = (
@@ -897,7 +909,7 @@ def main():
         recent_steps += 1
         window_tokens += tokens_per_step
 
-        if (step + 1) % args.log_interval == 0 or step == start_step:
+        if log_step:
             if device.type == "cuda":
                 torch.cuda.synchronize()
             elapsed = time.perf_counter() - window_start
@@ -963,12 +975,17 @@ def main():
             )
             print(f"saved common stage-1 branch checkpoint: {branch_path}")
 
-        if args.save_interval > 0 and (step + 1) % args.save_interval == 0:
+        if pause or (args.save_interval > 0 and (step + 1) % args.save_interval == 0):
             latest = args.out_dir / "latest.pt"
             states = all_loader_states(
                 stage1_loader, decay_l3_loader, decay_l2_loader, val_loader, sampled_builder
             )
             save_checkpoint(latest, raw_model, optimizer, step, states, args, schedule, scaler)
+            if pause:
+                log_metrics(args.out_dir, "paused", step=step + 1,
+                            tokens=(step + 1) * tokens_per_step, checkpoint=str(latest))
+                print(f"paused after {step + 1:,} updates; resume from {latest}")
+                return
 
     states = all_loader_states(stage1_loader, decay_l3_loader, decay_l2_loader, val_loader, sampled_builder)
     final_path = args.out_dir / "final_l3_mix.pt"

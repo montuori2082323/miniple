@@ -44,7 +44,7 @@ def main():
         assert defaults.seed == 1337
         if name == "train.py":
             assert defaults.warmup_tokens == 10_000_000 and defaults.resume is None
-            assert defaults.validate_data_only is False
+            assert defaults.validate_data_only is False and defaults.stop_after_updates is None
         else:
             assert defaults.l2_revision == "02c85641e3d19a854be2e09139c25adaa9518063"
             assert defaults.l3_revision == "bc3b1ba986fcaef6871b9790a413b16267c2de0f"
@@ -71,7 +71,7 @@ def main():
             file.chmod(0o755)
         env = dict(os.environ)
         for key in ("PYTHON", "OUT_DIR", "DATA_DIR", "STAGE1_TOKENS", "DECAY_TOKENS",
-                    "MIX_START_TOKENS", "WARMUP_TOKENS", "GPU_ID"):
+                    "MIX_START_TOKENS", "WARMUP_TOKENS", "GPU_ID", "STOP_AFTER_UPDATES"):
             env.pop(key, None)
         log = root / "calls.jsonl"
         gpu_log = root / "gpu_calls.log"
@@ -100,6 +100,7 @@ def main():
         for flag, value in expected.items():
             assert train[train.index(flag) + 1] == value, (flag, train)
         assert "--resume" not in train and "--compile" in train
+        assert "--stop-after-updates" not in train
         assert "--full-softmax-at-decay" in train
         run = root / "runs/baseline_3b"
         assert (run / "status").read_text().strip() == "complete"
@@ -112,6 +113,24 @@ def main():
                        check=True, capture_output=True, text=True)
         resumed = json.loads(log.read_text().splitlines()[-1])
         assert resumed[-2:] == ["--resume", str(checkpoint)]
+        pilot = root / "runs/pilot"
+        pilot_env = dict(env, OUT_DIR="runs/pilot", STOP_AFTER_UPDATES="250")
+        subprocess.run(command, env=pilot_env, check=True, capture_output=True, text=True)
+        paused = json.loads(log.read_text().splitlines()[-1])
+        assert paused[-2:] == ["--stop-after-updates", "250"]
+        assert (pilot / "status").read_text().strip() == "paused"
+        pilot_checkpoint = pilot / "latest.pt"
+        pilot_checkpoint.touch()
+        subprocess.run([*command, "--resume", str(pilot_checkpoint)],
+                       env=dict(pilot_env, STOP_AFTER_UPDATES="1000"),
+                       check=True, capture_output=True, text=True)
+        resumed = json.loads(log.read_text().splitlines()[-1])
+        assert resumed[-4:] == ["--stop-after-updates", "1000", "--resume", str(pilot_checkpoint)]
+        before = log.read_text()
+        invalid_stop = subprocess.run(command, env=dict(pilot_env, STOP_AFTER_UPDATES="0"),
+                                      capture_output=True, text=True)
+        assert invalid_stop.returncode == 2 and "positive integer" in invalid_stop.stderr
+        assert log.read_text() == before
         data = root / "data/ultrafineweb_3b"
         data.mkdir(parents=True)
         metadata = data / "metadata.json"
@@ -130,7 +149,7 @@ def main():
         failed_train = subprocess.run(command, env=dict(env, OUT_DIR="runs/failed_train", MOCK_TRAIN_EXIT="9"),
                                       capture_output=True, text=True)
         assert failed_train.returncode == 9
-    print(f"PASS: {len(sources)} Python files, shell syntax, 3B defaults, fresh/resume guards, mandatory references, CPU preflight before GPU access, error propagation.")
+    print(f"PASS: {len(sources)} Python files, shell syntax, 3B defaults, fresh/resume guards, bounded pause, mandatory references, CPU preflight before GPU access, error propagation.")
     print("No model was trained; no GPU, network, or third-party Python package was used.")
 
 

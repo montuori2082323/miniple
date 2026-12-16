@@ -19,10 +19,11 @@ This standard-library check validates syntax and 3B defaults and exercises the l
 
 ## 2. Install on Linux x86_64 with Python 3.12
 
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) first. For the course GPU environment, the setup script syncs the locked dependencies and verifies CUDA, FlashAttention, and Liger:
+
 ```bash
 bash scripts/install.sh
 source .venv/bin/activate
-python -m pip freeze > environment.txt
 nvidia-smi
 ```
 
@@ -36,9 +37,9 @@ FLASH_ATTENTION_FORCE_BUILD=TRUE MAX_JOBS=4 NVCC_THREADS=2 \
   python -m pip install --no-build-isolation --no-binary=flash-attn flash-attn==2.8.3.post1
 ```
 
-For CPU-only development, use a compatible PyTorch installation and `python -m pip install -r requirements.txt`. CPU fallback supports small correctness checks; the production launcher still requires CUDA. Existing custom MiniPLE weights are not directly loadable by Transformers or TRL without an adapter/conversion.
+For CPU-only development, run `uv sync` to install the locked project dependencies for the current platform. CPU fallback supports small correctness checks; the production launcher still requires CUDA. Existing custom MiniPLE weights are not directly loadable by Transformers or TRL without an adapter/conversion.
 
-The installer includes **`datasets==5.0.1`**, the verified version pinned in `requirements.txt`. Preparation checks this dependency before any dataset download to keep the validation stream reproducible. Use the same environment for installation, preparation, and the launcher.
+The lock pins **`datasets==5.0.1`**, the verified version required for reproducible streaming shuffle. Preparation checks this dependency before any dataset download. Use the same `.venv` for installation, preparation, and the launcher.
 
 ## 3. Select and verify reference assets
 
@@ -132,6 +133,26 @@ Outputs include `metrics.jsonl`, `status`, `train.log`, `latest.pt`, milestone c
 
 To change optimizer, architecture, batch geometry, or validation behavior, edit the corresponding student copy and record the diff. `scripts/train.sh` accepts only `--resume` as a positional option; arbitrary `train.py` flags are not forwarded as a general experiment interface. Read its actual command before modifying it. `STAGE1_TOKENS`, `DECAY_TOKENS`, `MIX_START_TOKENS`, and `WARMUP_TOKENS` are explicit environment overrides, but prepared metadata and complete mixture cycles must match.
 
+### Pause a baseline pilot and inspect its FFNs
+
+Use the prepared corpus and one allocated RTX 3090 for the pilot:
+
+```bash
+GPU_ID=0 OUT_DIR=runs/track_a_ffn_stock_s1337 STOP_AFTER_UPDATES=250 bash scripts/train.sh
+```
+
+`STOP_AFTER_UPDATES` passes `--stop-after-updates` to the trainer. It sets an absolute update to finish, beyond any resumed checkpoint and before the scheduled final update. The full 3B schedule is preserved. At update 250 the trainer runs the scheduled validation, atomically saves `latest.pt`, and records `paused` in the launcher status and `metrics.jsonl`. Resume as shown below with the same `OUT_DIR` and either unset the stop or set a later absolute update.
+
+The FFN probe can run on CPU after data preparation. Each `--rows` group is a separate panel of zero-based, full-context rows:
+
+```bash
+python scripts/probe_ffn.py --tokens data/ultrafineweb_3b/stage1_l2.bin \
+  --rows 0 1 2 3 --rows 100256 100257 100258 100259 \
+  --device cpu --dtype fp32 --out runs/track_a_ffn_init_cpu.json
+```
+
+Without `--checkpoint` the probe initializes fresh weights with seed 1337. For the trained probe, add `--checkpoint runs/track_a_ffn_stock_s1337/latest.pt` and choose a new report path. Load only trusted checkpoints. Keep rows, device, dtype and backend matched across reports. For 3090 observations, use `--device cuda --dtype bf16` in both probes. The JSON includes per-sequence p99.9 and the panel-level `clip_50_relative_l2`, which is the norm of the removed part divided by the original activation norm.
+
 ## 6. Resume your own interrupted run
 
 ```bash
@@ -159,7 +180,7 @@ Use `baselines/50b/final_l3_mix.pt` for the other reference, or your own checkpo
 Full benchmark suite:
 
 ```bash
-python -m pip install -r requirements-eval.txt
+uv sync
 CUDA_VISIBLE_DEVICES=0 python scripts/evaluate.py \
   --checkpoint runs/my_candidate_3b/final_l3_mix.pt \
   --data-dir baselines/validation --batch-size 8 \

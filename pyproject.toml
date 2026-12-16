@@ -1,0 +1,32 @@
+[project]
+name = "miniple-student-assignment"
+version = "0.1.0"
+description = "MiniPLE student assignment environment"
+requires-python = "==3.12.*"
+dependencies = [
+    "torch==2.8.0",
+    "numpy>=1.26",
+    "tokenizers>=0.20",
+    "datasets==5.0.1",
+    "tqdm>=4.66",
+    "huggingface-hub>=0.24",
+    "matplotlib>=3.8",
+    "lm-eval @ git+https://github.com/EleutherAI/lm-evaluation-harness.git@d6de81643928d653435c431bae19945d41d32520",
+    "packaging",
+    "ninja",
+    "psutil",
+    "einops==0.8.2",
+    "liger-kernel==0.8.4 ; sys_platform == 'linux' and platform_machine == 'x86_64' and python_version == '3.12'",
+    "flash-attn @ https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3.post1/flash_attn-2.8.3.post1%2Bcu12torch2.8cxx11abiTRUE-cp312-cp312-linux_x86_64.whl ; sys_platform == 'linux' and platform_machine == 'x86_64' and python_version == '3.12'",
+]
+
+[tool.uv]
+package = false
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
