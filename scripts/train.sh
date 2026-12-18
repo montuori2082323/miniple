@@ -17,6 +17,23 @@ cooldown_power="${COOLDOWN_POWER:-1.0}"
 lr="${LR:-6e-4}"
 muon_lr="${MUON_LR:-8e-4}"
 relu2_variant="${RELU2_VARIANT:-}"
+# Attention layout: one L (local) or G (global) per layer, and the local window in tokens.
+# Empty means the course model (GGLLLGLLLGLLLGLLLG, 256).
+attention_args=()
+if [[ -n "${ATTENTION_PATTERN:-}" ]]; then
+  if [[ ! "$ATTENTION_PATTERN" =~ ^[LG]+$ ]]; then
+    echo "ATTENTION_PATTERN must contain only L and G" >&2
+    exit 2
+  fi
+  attention_args+=(--attention-pattern "$ATTENTION_PATTERN")
+fi
+if [[ -n "${LOCAL_WINDOW:-}" ]]; then
+  if [[ ! "$LOCAL_WINDOW" =~ ^[1-9][0-9]*$ ]]; then
+    echo "LOCAL_WINDOW must be a positive integer" >&2
+    exit 2
+  fi
+  attention_args+=(--local-window "$LOCAL_WINDOW")
+fi
 stop_args=()
 relu2_args=()
 experiment_args=()
@@ -113,5 +130,5 @@ export EXPERIMENT_SOURCE_DIFF_SHA256="$source_diff_sha256"
   --sampled-softmax pr360 --full-softmax-at-decay \
   --compile --compile-mode max-autotune-no-cudagraphs \
   --log-interval 10 --eval-interval 250 --eval-sequences 128 --save-interval 1000 --seed 1337 \
-  "${relu2_args[@]}" "${experiment_args[@]}" "${stop_args[@]}" "$@" 2>&1 | tee -a "$out_dir/train.log"
+  "${relu2_args[@]}" "${attention_args[@]}" "${experiment_args[@]}" "${stop_args[@]}" "$@" 2>&1 | tee -a "$out_dir/train.log"
 printf '%s\n' "$end_status" >"$out_dir/status"

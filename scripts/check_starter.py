@@ -76,7 +76,8 @@ def main():
         env = dict(os.environ)
         for key in ("PYTHON", "OUT_DIR", "DATA_DIR", "STAGE1_TOKENS", "DECAY_TOKENS",
                     "MIX_START_TOKENS", "WARMUP_TOKENS", "GPU_ID", "STOP_AFTER_UPDATES",
-                    "RELU2_VARIANT", "PLE_MODE", "EXPERIMENT_ID"):
+                    "RELU2_VARIANT", "PLE_MODE", "EXPERIMENT_ID", "ATTENTION_PATTERN",
+                    "LOCAL_WINDOW"):
             env.pop(key, None)
         log = root / "calls.jsonl"
         gpu_log = root / "gpu_calls.log"
@@ -105,6 +106,7 @@ def main():
         for flag, value in expected.items():
             assert train[train.index(flag) + 1] == value, (flag, train)
         assert "--relu2-variant" not in train
+        assert "--attention-pattern" not in train and "--local-window" not in train
         assert "--resume" not in train and "--compile" in train
         assert "--stop-after-updates" not in train
         assert "--full-softmax-at-decay" in train

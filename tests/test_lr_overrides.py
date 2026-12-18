@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # Launcher variables that must not leak in from the caller's shell
 LAUNCHER_VARS = ("PYTHON", "OUT_DIR", "DATA_DIR", "STAGE1_TOKENS", "DECAY_TOKENS", "MIX_START_TOKENS",
                  "WARMUP_TOKENS", "GPU_ID", "COOLDOWN_POWER", "LR", "MUON_LR", "RELU2_VARIANT",
-                 "PLE_MODE", "EXPERIMENT_ID", "STOP_AFTER_UPDATES")
+                 "PLE_MODE", "EXPERIMENT_ID", "STOP_AFTER_UPDATES", "ATTENTION_PATTERN",
+                 "LOCAL_WINDOW")
 
 
 class LearningRateOverrideTests(unittest.TestCase):
@@ -96,8 +97,28 @@ class LearningRateOverrideTests(unittest.TestCase):
             self.assertEqual(self.value(args, flag), value)
         # Without variables, the architecture options are not passed at all: train.py keeps the stock model
         default = self.train_args("combined_default")
-        for flag in ("--relu2-variant", "--ple-mode", "--experiment-id"):
+        for flag in ("--relu2-variant", "--ple-mode", "--experiment-id",
+                     "--attention-pattern", "--local-window"):
             self.assertNotIn(flag, default)
+
+    def test_attention_layout_options(self):
+        # Antonio's 2C layout: 3 global layers (1, 10, 18) and a 512-token local window
+        args = self.train_args("attention_2c", LR="1.2e-3", MUON_LR="1.6e-3",
+                               ATTENTION_PATTERN="GLLLLLLLLGLLLLLLLG", LOCAL_WINDOW="512")
+        self.assertEqual(self.value(args, "--attention-pattern"), "GLLLLLLLLGLLLLLLLG")
+        self.assertEqual(self.value(args, "--local-window"), "512")
+        self.assertEqual(self.value(args, "--lr"), "1.2e-3")
+
+    def test_invalid_attention_layout_is_refused(self):
+        for key, value in (("ATTENTION_PATTERN", "GLLX"), ("LOCAL_WINDOW", "0")):
+            env = {k: v for k, v in os.environ.items() if k not in LAUNCHER_VARS}
+            env.update(PATH=str(self.bindir) + os.pathsep + env["PATH"],
+                       CALL_LOG=str(self.root / "bad.jsonl"), OUT_DIR="runs/bad_attention",
+                       **{key: value})
+            result = subprocess.run(["bash", str(self.root / "scripts/train.sh")], env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, key)
+            self.assertIn(key, result.stderr)
 
 
 if __name__ == "__main__":

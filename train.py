@@ -228,6 +228,12 @@ def parse_args():
     p.add_argument("--seed", type=int, default=1337)
     p.add_argument("--relu2-variant", choices=("stock", "cap50"), default=None,
                    help="FFN activation variant; omitted means stock for new runs and checkpoint config on resume")
+    p.add_argument("--attention-pattern", default=None,
+                   help="One L (local) or G (global) per layer; omitted means stock for new runs "
+                        "and checkpoint config on resume")
+    p.add_argument("--local-window", type=int, default=None,
+                   help="Tokens seen by local attention layers; omitted means stock for new runs "
+                        "and checkpoint config on resume")
     p.add_argument("--ple-mode", choices=["stock", "split", "bigram"], default="stock")
     p.add_argument("--experiment-id", default=None,
                    help="Enable provenance, checkpoint hashes and phase diagnostics for an identified experiment")
@@ -585,11 +591,21 @@ def main():
                 f"Resume ReLU² variant mismatch: checkpoint={cfg.relu2_variant}, "
                 f"requested={args.relu2_variant}"
             )
+        for name in ("attention_pattern", "local_window"):
+            requested = getattr(args, name)
+            if requested is not None and requested != getattr(cfg, name):
+                raise ValueError(f"Resume {name} mismatch: checkpoint={getattr(cfg, name)}, "
+                                 f"requested={requested}")
     else:
+        attention = {name: getattr(args, name) for name in ("attention_pattern", "local_window")
+                     if getattr(args, name) is not None}
         cfg = MiniPLEConfig(vocab_size=vocab_size, max_seq_len=args.seq_len,
                             ple_mode=args.ple_mode,
-                            relu2_variant=args.relu2_variant or "stock")
+                            relu2_variant=args.relu2_variant or "stock", **attention)
+        cfg.validate()
     args.relu2_variant = cfg.relu2_variant
+    args.attention_pattern = cfg.attention_pattern
+    args.local_window = cfg.local_window
 
     tokens_per_step = args.micro_batch * args.seq_len * args.grad_accum
     if stage1_tokens < tokens_per_step or decay_tokens < tokens_per_step:
