@@ -50,6 +50,23 @@ class AttentionLayoutTest(unittest.TestCase):
         again = MiniPLEConfig.from_checkpoint(asdict(cfg))
         self.assertEqual((again.attention_pattern, again.local_window), (PATTERN_2C, 512))
 
+    def test_ple32_ffn3968_widths(self):
+        # Matteo's PLE/FFN reconciliation: capacity moves from embeddings (AdamW) to FFN (Muon)
+        args = self.parse("--ple-dim", "32", "--d-ff", "3968")
+        self.assertEqual((args.ple_dim, args.d_ff), (32, 3968))
+        model = MiniPLE(MiniPLEConfig(attn_backend="sdpa", loss_backend="chunked",
+                                      attention_pattern=PATTERN_2C, local_window=512,
+                                      ple_dim=32, d_ff=3968))
+        self.assertEqual(model.num_parameters(), 147_158_992)
+        self.assertTrue(131_850_000 <= model.num_parameters() <= 161_150_000)
+        self.assertEqual(tuple(model.blocks[0].mlp.fc1.weight.shape), (3968, 640))
+        self.assertEqual(tuple(model.ple_embedding.weight.shape), (32768, 18 * 32))
+        ids = torch.randint(0, 32759, (1, 64))
+        with torch.no_grad():
+            self.assertEqual(tuple(model._decoder(ids).shape), (1, 64, 640))
+        cfg = MiniPLEConfig.from_checkpoint(asdict(model.cfg))
+        self.assertEqual((cfg.ple_dim, cfg.d_ff), (32, 3968))
+
     def test_invalid_layout_is_refused(self):
         with self.assertRaises(ValueError):
             MiniPLEConfig(attention_pattern="GLL").validate()

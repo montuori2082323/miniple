@@ -34,6 +34,17 @@ if [[ -n "${LOCAL_WINDOW:-}" ]]; then
   fi
   attention_args+=(--local-window "$LOCAL_WINDOW")
 fi
+# Width split between per-layer embeddings and FFN (empty means the course model: 64, 3072).
+for var in PLE_DIM D_FF; do
+  value="${!var:-}"
+  [[ -z "$value" ]] && continue
+  if [[ ! "$value" =~ ^[1-9][0-9]*$ ]]; then
+    echo "$var must be a positive integer" >&2
+    exit 2
+  fi
+  flag="--$(tr 'A-Z_' 'a-z-' <<<"$var")"
+  attention_args+=("$flag" "$value")
+done
 stop_args=()
 relu2_args=()
 experiment_args=()

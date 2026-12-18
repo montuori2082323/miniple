@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER_VARS = ("PYTHON", "OUT_DIR", "DATA_DIR", "STAGE1_TOKENS", "DECAY_TOKENS", "MIX_START_TOKENS",
                  "WARMUP_TOKENS", "GPU_ID", "COOLDOWN_POWER", "LR", "MUON_LR", "RELU2_VARIANT",
                  "PLE_MODE", "EXPERIMENT_ID", "STOP_AFTER_UPDATES", "ATTENTION_PATTERN",
-                 "LOCAL_WINDOW")
+                 "LOCAL_WINDOW", "PLE_DIM", "D_FF")
 
 
 class LearningRateOverrideTests(unittest.TestCase):
@@ -98,7 +98,7 @@ class LearningRateOverrideTests(unittest.TestCase):
         # Without variables, the architecture options are not passed at all: train.py keeps the stock model
         default = self.train_args("combined_default")
         for flag in ("--relu2-variant", "--ple-mode", "--experiment-id",
-                     "--attention-pattern", "--local-window"):
+                     "--attention-pattern", "--local-window", "--ple-dim", "--d-ff"):
             self.assertNotIn(flag, default)
 
     def test_attention_layout_options(self):
@@ -109,8 +109,21 @@ class LearningRateOverrideTests(unittest.TestCase):
         self.assertEqual(self.value(args, "--local-window"), "512")
         self.assertEqual(self.value(args, "--lr"), "1.2e-3")
 
+    def test_final_recipe_options_combine(self):
+        # x2 learning rate + Antonio's attention + Matteo's PLE/FFN widths in one launch
+        args = self.train_args("final", LR="1.2e-3", MUON_LR="1.6e-3",
+                               ATTENTION_PATTERN="GLLLLLLLLGLLLLLLLG", LOCAL_WINDOW="512",
+                               PLE_DIM="32", D_FF="3968")
+        expected = {"--lr": "1.2e-3", "--muon-lr": "1.6e-3",
+                    "--attention-pattern": "GLLLLLLLLGLLLLLLLG", "--local-window": "512",
+                    "--ple-dim": "32", "--d-ff": "3968"}
+        for flag, value in expected.items():
+            self.assertEqual(args.count(flag), 1, flag)
+            self.assertEqual(self.value(args, flag), value)
+
     def test_invalid_attention_layout_is_refused(self):
-        for key, value in (("ATTENTION_PATTERN", "GLLX"), ("LOCAL_WINDOW", "0")):
+        for key, value in (("ATTENTION_PATTERN", "GLLX"), ("LOCAL_WINDOW", "0"),
+                           ("PLE_DIM", "-32"), ("D_FF", "39x")):
             env = {k: v for k, v in os.environ.items() if k not in LAUNCHER_VARS}
             env.update(PATH=str(self.bindir) + os.pathsep + env["PATH"],
                        CALL_LOG=str(self.root / "bad.jsonl"), OUT_DIR="runs/bad_attention",
