@@ -1,0 +1,55 @@
+\section{Evaluated Approaches}
+\label{sec:approaches}
+
+\subsection{Learning rate (T.~Montuori)}
+\label{sec:lr}
+
+\paragraph{Cooldown shape.}
+Following H{\"a}gele et al.~\cite{hagele2024scaling}, where a $1-\sqrt{u}$ cooldown beats linear decay with AdamW, we tested $1-u^p$ with Muon ($u$: cooldown progress).
+All branches restart from control A at update 12,816, and a repeated linear branch measures the cooldown noise ($8\cdot10^{-6}$).
+$p=0.5$ gave 3.00829 vs.\ 3.01001 (linear) and 3.01668 ($p=2$): the predicted order holds, but the gain (0.0017) is small, because a 0.036 lead at mid-cooldown closes as the LR reaches zero. We kept the linear cooldown.
+
+\paragraph{Peak learning rate.}
+As in LR sweeps of small Transformers~\cite{wortsman2024smallscale}, we expected a U-shaped final CE in a multiplier $m$ applied to both peak LRs (AdamW $6\cdot10^{-4}m$, Muon $8\cdot10^{-4}m$).
+$m=2/3$ and $3/2$ gave 3.0301 and 2.9975, so we refined to $m=2$: \textbf{2.9894} ($-0.0206$ vs.\ A; Tab.~\ref{tab:results}).
+Gains shrink at each step (0.020, 0.013, 0.008), so the optimum is near.
+Larger LRs trail A at the end of the stable phase and win only in the cooldown (CE drop 0.181 at $m=1$, 0.207 at $m=2$), as the river-valley view of WSD schedules predicts~\cite{wen2025wsd}.
+With $m=2$, 3,040 of the 3,072 FFN neurons of layer~2 fire on $<0.1\%$ of tokens (7 at $m=3/2$), in two runs: this is why we did not try $m=3$.
+
+\subsection{Attention layout (A.~De Santis)}
+\label{sec:attn}
+The baseline uses 12 local layers (W256, RoPE~\cite{su2024roformer}) and six global layers without explicit positional encoding (NoPE~\cite{kazemnejad2023nope}).
+A10G pilots (3,000 steps, 0.49B tokens, seed 1337) compared W64, W128 and W512; W512 was best (3.4701, -0.00295 vs.\ the supplied reference).
+We tested 3 and 9 global layers at W256 and W512.
+Only 2C (W512, layers 2, 6 and 14 made local) improved on the reference, retaining global layers 1, 10 and 18 to integrate distant context across depths.
+2C reached CE 3.4693 at 3,000 (-0.00375) and 3.3003 at 7,000 (-0.00540).
+W512's extension stopped at 6,950 (last validation 6,750).
+Full or alternating RoPE/NoPE did not improve 2C (full NoPE: 3.5830 at 3,000).
+Full RTX 3090 runs at course LR gave 3.0048 (W512) and 3.0031 (2C) vs.\ 3.0082, retaining 146,496,016 parameters.
+Pilots use the supplied reference, not a separately trained A10G control.
+
+\subsection{FFN and per-layer embeddings (M.~Adilardi)}
+\label{sec:ffn}
+\paragraph{Capacity allocation.}
+EXP-01 varied PLE/FFN widths jointly at a fixed token budget, retaining ReLU$^2$.
+With one seed (1337), trainer CE was 3.008828 nat/target for A0 (64/3072), lower for A1 (32/3968, 2.990021) and higher for A2 (96/2176, 3.037898).
+A1's CE was 0.018807 below A0 and 0.0200 below Control A.
+Parameter counts were within 0.46\% of A0, but estimated training FLOPs changed by +18.1\% (A1) and $-$18.1\% (A2).
+We cannot isolate the effect of FFN width or infer a gain at equal compute.
+
+\paragraph{Channel activity.}
+We measured firing rates per channel~\cite{voita2024neurons}.
+At the historical checkpoint, 79.85\% of FFN activations were zero, yet only 1 of 55,296 channels stayed inactive across 644,578 sampled positions.
+With weights frozen, masking the 553 least frequently active channels raised CE on 400 separate documents by 5.913\%, versus 0.1955\% for random masks with the same counts per layer.
+Two channels met the document and bootstrap criteria for low activity in all panels.
+The archived mask included a third (+0.000637\% CE).
+No joint result is available for the pair alone.
+
+\paragraph{Clamp50.}
+Following the GPT-nano study~\cite{shvetsov2026bug}, we set $h_{\mathrm{used}}=\min(\mathrm{ReLU}(z)^2,50)$ immediately before \texttt{fc2}.
+Capping the frozen model raised CE on the ablation sample by 3.925\%.
+During training, the validation CE gap (Clamp50 minus Stock) was $-0.002918$ nat/target at update 250.
+Both runs (seed 1337) resumed from these pilot checkpoints.
+At update 18,310, CE was 3.009471 for Clamp50 and 3.009694 for Stock ($-0.000223$ nat/target).
+Both arms used the same 128 windows and targets.
+Only means were exported, precluding a paired interval for this small gap.

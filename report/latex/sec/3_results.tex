@@ -1,0 +1,30 @@
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig/val_ce.pdf}
+  \caption{Validation CE of the final run against consumed tokens. Dotted lines: start of the data-mix ramp (1.5B) and of the cooldown (2.1B).}
+  \label{fig:val}
+\end{figure}
+
+\section{Results}
+\label{sec:results}
+
+\paragraph{Final recipe and outcome.}
+We kept the best change of each member: $m=2$, 2C attention with window 512, and PLE32/FFN3968, with linear cooldown and no cap; Clamp50 was 0.0023 worse on top of $m=2$.
+The final model (147,158,992 parameters) reaches \textbf{2.9661} (Fig.~\ref{fig:val}): $-0.0232$ vs.\ $m=2$, $-0.0439$ vs.\ A and $-0.0421$ vs.\ the reference.
+Additive gains would give $3.0100-0.0206-0.0069-0.0200\approx2.962$: the final run is within 0.004 of this sum. No benchmark difference is significant.
+
+\paragraph{Limitations and cost.}
+One seed (1337) per configuration: the conclusions are preliminary.
+The final run is slower (68k vs.\ 82k tokens/s) and uses 21.5 of 24\,GiB.
+The LR study and the final run used $\approx$88 RTX 3090 GPU-hours, excluding setup and data preparation.
+Attention: 24+ A10G h logged; 21-22 RTX 3090 h (SSH est.).
+The final configuration combined PLE32/FFN3968 with a doubled peak learning rate and the 2C attention layout.
+Training on a single RTX 3090 took 12.9 GPU-hours to complete all 18,310 updates (approximately 3 billion tokens).
+
+\paragraph{Reproduction.}
+Commit \texttt{e34dda2}; every change is an option off by default. Commands, logs, ledger and checkpoint (\texttt{feebbbab\ldots}) are submitted.
+
+\paragraph{Use of AI tools.}
+T.~Montuori used Claude (Anthropic) for code integration, analysis scripts and drafting.
+A.~De Santis used ChatGPT (OpenAI) for experiment design, code, analysis and drafting.
+M.~Adilardi used ChatGPT (OpenAI) for experiment analysis and drafting.

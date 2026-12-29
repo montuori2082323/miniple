@@ -1,3 +1,5 @@
+> **ATM group — Track A submission.** Report, results, run ledger and the final checkpoint: see [SUBMISSION.md](SUBMISSION.md).
+
 # MiniPLE: small language models, measurable improvements
 
 Build and test an improvement to a **146,496,016-parameter language model** on **one NVIDIA RTX 3090 (24 GB)**. Choose one main track, state a hypothesis, run controlled experiments, and explain what the evidence supports. A well-explained negative result is a valid research outcome.

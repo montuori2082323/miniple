@@ -1,0 +1,5 @@
+\begin{abstract}
+\textbf{Track A (quality at a fixed token budget).}
+We train the 146.5M-parameter MiniPLE model on exactly 2,999,910,400 tokens on one RTX 3090 to lower the frozen validation cross-entropy (CE) below 3.0082.
+Doubling the peak learning rate (LR) gave $-0.0206$ against our control; with a 15-local/3-global attention layout and a PLE-32/FFN-3968 split the final model reaches \textbf{2.9661} (perplexity $20.25\to19.42$). All results use one seed.
+\end{abstract}

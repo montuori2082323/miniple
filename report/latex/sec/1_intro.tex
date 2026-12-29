@@ -1,0 +1,27 @@
+\begin{table*}[t]
+  \centering
+  \small
+  \caption{Full runs (2,999,910,400 tokens, seed 1337, RTX 3090). CE: frozen validation CE, batch 20. Zero-shot accuracy in \% (HellaSwag, ARC-C \texttt{acc\_norm}; PIQA, ARC-E \texttt{acc}; std.\ errors $\approx$0.5/1.1/1.0/1.3). GPU-h: launch to end. LR $m$: AdamW $6\cdot10^{-4}m$, Muon $8\cdot10^{-4}m$.}
+  \label{tab:results}
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabular}{@{}lrrrrrrrr@{}}
+    \toprule
+    Configuration & Params & CE $\downarrow$ & $\Delta$ vs.\ A & HellaSwag & PIQA & ARC-E & ARC-C & GPU-h \\
+    \midrule
+    Supplied reference (not ours) & 146.50M & 3.0082 & $-0.0018$ & -- & -- & -- & -- & -- \\
+    Control A ($m=1$)          & 146.50M & 3.0100 & -- & 32.54 & 63.49 & 52.53 & 25.43 & 10.6 \\
+    LR $m=2$                   & 146.50M & 2.9894 & $-0.0206$ & 33.11 & 64.25 & 53.24 & 27.13 & 10.8 \\
+    LR $m=2$ + Clamp50         & 146.50M & 2.9917 & $-0.0183$ & 33.32 & 64.36 & 53.58 & 27.22 & 10.4 \\
+    2C attention ($m=1$, Antonio)& 146.50M & 3.0031 & $-0.0069$ & 33.15 & 64.74 & 53.96 & 26.88 & $\sim$11 \\
+    PLE32/FFN3968 ($m=1$, Matteo)& 147.16M & 2.9900 & $-0.0200$ & -- & -- & -- & -- & -- \\
+    \midrule
+    \textbf{Final} ($m=2$+2C+PLE32/FFN3968) & 147.16M & \textbf{2.9661} & $\mathbf{-0.0439}$ & 34.16 & 64.91 & 53.37 & 24.83 & 12.9 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\section{Introduction}
+\label{sec:intro}
+The MiniPLE Challenge~\cite{miniple} supplies a decoder-only Transformer (18 layers, width 640, ReLU$^2$ FFN 3072, PLE 64) and a 3B-token warmup--stable--decay recipe~\cite{hu2024minicpm,hagele2024scaling} (linear cooldown over the last 30\%), with Muon~\cite{jordan2024muon} for hidden matrices and AdamW~\cite{loshchilov2019adamw} for embeddings and norms.
+We chose \textbf{Track A} because tokens, data and the frozen full-vocabulary validation CE stay identical for every run, so a CE difference is attributable to the change.
+Our rerun of the unchanged recipe (control A, seed 1337) ended at 3.0100, $0.0018$ above the supplied reference: this is the run-to-run noise against which we judge differences.
